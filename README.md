@@ -110,14 +110,14 @@ pnpm test --runInBand
 pnpm android
 ```
 
-构建封闭测试 APK：
+仅供本地开发隔离使用的 QA APK（不能覆盖正式版）：
 
 ```powershell
 Set-Location android
 .\gradlew.bat :app:assembleQa --no-daemon -PreactNativeArchitectures=arm64-v8a
 ```
 
-`qa` 变体使用独立包名 `com.anywheremobile.qa` 和调试签名；正式版使用 `com.anywheremobile` 和开发者自己的签名，两者可并存。
+`qa` 变体使用独立包名 `com.anywheremobile.qa` 和调试签名，不通过 GitHub Actions 分发。日常手机安装和升级请使用下方正式签名的 `com.anywheremobile` APK。
 
 ### GitHub 自动打包与发布（Android）
 
@@ -125,8 +125,9 @@ Set-Location android
 
 工作流：**Actions → Build Android Packages**，当前只构建 `arm64-v8a`，不构建或发布 iOS。
 
-- **推送到 `main`**：运行类型检查、lint、测试后构建 QA APK，在该次运行的 **Artifacts** 下载 APK 与 SHA-256 校验文件；不会创建 Release，也不使用正式签名 Secrets。
-- **手动 Run workflow，选择 `main`**：检查版本与标签，构建并核验正式签名 APK，成功后自动创建 `v版本号` 的 GitHub Release，附 APK、SHA-256 和自动生成的版本说明。不需要事先创建标签，也不需要手动上传 APK。
+- **推送到 `main`**：只运行类型检查、lint、测试，不上传安装包、不使用正式签名 Secrets，也不创建 Release。
+- **手动 Run workflow，选择 `main`（默认不勾选发布）**：用现有正式签名构建并核验 `com.anywheremobile`，从本次运行的 **Artifacts** 下载 APK 与 SHA-256 文件；不打标签、不创建 Release，同版本可重复构建以验收。
+- **手动运行并勾选 `publish_release`**：用同一包名和正式签名构建，额外检查版本与标签，通过后创建 `v版本号` Release，上传 APK、SHA-256 和自动生成的说明。不需要事先创建标签。
 
 首次运行前，在 **Settings → Secrets and variables → Actions → Repository secrets** 配置：
 
@@ -137,11 +138,11 @@ Set-Location android
 | `ANDROID_KEY_ALIAS` | 密钥别名 |
 | `ANDROID_KEY_PASSWORD` | 该别名的私钥密码；PKCS12 通常与密钥库密码一致 |
 
-正式密钥不得使用默认 `androiddebugkey`。缺少或错误的 Secrets 会阻止正式发布，不会退回调试签名。密钥只恢复到 runner 临时目录，任务结束清理；不要将它、密码或 Base64 写进源码、日志、Issue 或聊天。后续正式 APK 必须保持签名身份一致才能覆盖升级。
+正式密钥不得使用默认 `androiddebugkey`。缺少或错误的 Secrets 会阻止正式发布，不会退回调试签名。密钥只恢复到 runner 临时目录，任务结束清理；不要将它、密码或 Base64 写进源码、日志、Issue 或聊天。下载自 Artifacts 或 Releases 的 APK 都应沿用现有正式签名，不要重新生成签名密钥；Android 还要求 `versionCode` 不低于已安装版本，才能直接覆盖安装并保留配对与设置。
 
 版本以 `package.json` 为唯一来源：首个正式版 `version: 1.1.0`、`androidVersionCode: 35`。后续发布同时递增版本号和整数 `androidVersionCode`，例如 `1.1.1 / 36`；Android Gradle 自动读取这两个值。已存在的 Release 不会被覆盖，同名标签指向其他提交时也会失败。若上传中断留下草稿，确认内容后在 GitHub 手动处理草稿再重跑，工作流不会自动删除旧版本。
 
-仓库或组织必须允许 Actions 创建 Release；发布任务使用当前仓库的 `GITHUB_TOKEN`，不需要另配个人访问令牌。QA 与正式版互不覆盖，QA 中已有的配对也不会自动迁入正式版。
+仓库或组织必须允许 Actions 创建 Release；发布任务使用当前仓库的 `GITHUB_TOKEN`，不需要另配个人访问令牌。旧 QA 与正式版互不覆盖，QA 中已有的配对不会自动迁入。可并排安装正式版，在正式版配对一次并确认可用后，再决定是否移除旧 QA；以后直接覆盖同签名的正式包。
 
 ### iOS
 

@@ -95,11 +95,18 @@ it('accepts lightweight or annotated tags only when they resolve to this exact c
   await expect(assertPublishTarget({...target, request})).rejects.toThrow(/different commit/);
 });
 
-it('push builds artifacts only; only manual publication receives contents write', () => {
-  expect(workflow.on.push.branches).toEqual(['main']); expect(workflow.on).toHaveProperty('workflow_dispatch');
+it('push only checks; manual main builds signed APKs and publication requires explicit opt-in', () => {
+  expect(workflow.on.push.branches).toEqual(['main']);
+  expect(workflow.on.workflow_dispatch.inputs.publish_release).toMatchObject({type: 'boolean', default: false});
   expect(workflow.permissions).toEqual({contents: 'read'});
-  expect(workflow.jobs.publish.if).toBe("github.event_name == 'workflow_dispatch'");
+  const manualMain = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
+  expect(workflow.jobs.android.if).toBe(manualMain);
+  expect(workflow.jobs.publish.if).toBe(`${manualMain} && inputs.publish_release`);
+  expect(workflow.jobs.android).not.toHaveProperty('permissions');
   expect(workflow.jobs.publish.permissions).toEqual({contents: 'write'});
+  expect(workflow.jobs.checks.steps.find(step => step.name === 'Check manual release target').if).toBe("github.event_name == 'workflow_dispatch' && inputs.publish_release");
+  expect(workflow.jobs.checks.steps.find(step => step.name === 'Check manual build branch').run).toContain("'refs/heads/main'");
+  expect(JSON.stringify(workflow.jobs.checks)).not.toContain('${{ secrets.');
   expect(workflow.jobs.android.needs).toBe('checks'); expect(workflow.jobs.publish.needs).toBe('android');
   const checks = workflow.jobs.checks.steps.map(step => step.run).filter(Boolean).join('\n');
   expect(checks).toContain('pnpm install --frozen-lockfile'); expect(checks).toContain('pnpm test --runInBand');
@@ -133,16 +140,19 @@ it('explicitly installs supported SDK packages instead of setup-android v3 retir
 });
 
 
-it('keeps signing secrets out of preview steps, clears temporary keys, and publishes only verified assets', () => {
+it('only distributes production APKs, limits secret steps to the signed job, and publishes verified bytes', () => {
   const steps = workflow.jobs.android.steps;
-  for (const step of steps.filter(candidate => JSON.stringify(candidate).includes('${{ secrets.'))) expect(step.if).toBe("github.event_name == 'workflow_dispatch'");
-  expect(steps.find(step => step.name === 'Build preview APK')).toMatchObject({if: "github.event_name == 'push'", run: expect.stringContaining(':app:assembleQa')});
+  expect(steps.filter(step => JSON.stringify(step).includes('${{ secrets.')).map(step => step.name)).toEqual([
+    'Restore production signing key', 'Build signed production APK',
+  ]);
+  expect(JSON.stringify(workflow)).not.toMatch(/assembleQa|package qa/);
   expect(steps.find(step => step.name === 'Build signed production APK').run).toContain(':app:assembleRelease');
-  expect(steps.find(step => step.name === 'Remove temporary signing key').if).toBe("always() && github.event_name == 'workflow_dispatch'");
+  expect(steps.find(step => step.name === 'Verify and package production APK').run).toContain('android-release.cjs package release');
+  expect(steps.find(step => step.name === 'Remove temporary signing key').if).toBe('always()');
   const upload = steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
   const download = workflow.jobs.publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
   expect(upload.with.path).toBe('build/distribution/*.apk\nbuild/distribution/*.sha256.txt\n');
-  expect(upload.with.name.replace("${{ github.event_name == 'push' && 'preview' || 'release' }}", 'release').replace('${{ steps.metadata.outputs.version }}', '${{ needs.android.outputs.version }}')).toBe(download.with.name);
+  expect(upload.with.name.replace('${{ steps.metadata.outputs.version }}', '${{ needs.android.outputs.version }}')).toBe(download.with.name);
   const publish = workflow.jobs.publish.steps.map(step => step.run).filter(Boolean).join('\n');
   expect(publish).toContain('sha256sum --check'); expect(publish).toContain('preflight');
   expect(publish).toContain('--draft'); expect(publish).toContain('--target "$GITHUB_SHA"'); expect(publish).toContain('--draft=false'); expect(publish).not.toContain('--clobber');
