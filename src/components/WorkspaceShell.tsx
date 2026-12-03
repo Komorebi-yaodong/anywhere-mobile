@@ -1910,90 +1910,94 @@ const ChatPage = React.forwardRef<
             </Pressable>
           </View>
         ))}
-        {attachments.uploads.map((item: any) => (
-          <View key={item.uploadId} style={styles.attachment}>
-            <Text style={styles.attachmentText}>📎 {item.name}</Text>
-            <Pressable disabled={!writable} onPress={() => writable && attachments.remove(item.uploadId)}>
-              <Text style={styles.link}>移除</Text>
-            </Pressable>
-          </View>
-        ))}
-        <View style={[styles.composer, !mayCompose && styles.composerReadOnly]}>
-          {voiceMode && writable ? (
-            <Pressable
-              style={styles.recordingPanel}
-              disabled={!writable || audioProcessing}
-              onPressIn={() => writable && !audioProcessing && onRecordStart()}
-              onPressOut={() => writable && onRecordEnd()}
-              onTouchMove={event => {
-                if (event.nativeEvent.locationY < -34) onRecordCancel();
-              }}
-            >
-              <Text style={styles.recordingText}>
-                {audioProcessing ? '录音上传发送中…' : recording ? '正在录音 · 松手发送 · 上滑取消' : '按住说话'}
-              </Text>
-            </Pressable>
-          ) : (
-            <TextInput
-              value={draft}
-              onChangeText={onDraft}
-              editable={mayCompose}
-              multiline
-              placeholder="输入消息与 AI 聊天"
-              placeholderTextColor={C.muted}
-              style={styles.composerInput}
-            />
-          )}
-          <View style={styles.composerActions}>
-            <Pressable
-              style={styles.iconAction}
-              disabled={!writable}
-              onPress={
-                writable ? (attachments.busy ? attachments.cancel : onAttachmentPress) : undefined
-              }
-            >
-              <Text style={styles.iconActionText}>
-                {attachments.busy ? '×' : '＋'}
-              </Text>
-            </Pressable>
-            <View style={styles.statusPills}>
-              <Pressable style={styles.composerConfigButton} accessibilityLabel="选择模型" disabled={!writable} onPress={writable ? onModelSettings : undefined}>
-                <ModelLogo model={composerModel} />
-              </Pressable>
-              <Pressable style={styles.composerConfigButton} accessibilityLabel="思维深度" disabled={!writable} onPress={writable ? onReasoningSettings : undefined}>
-                <AppIcon name="思维" />
-              </Pressable>
-              <Pressable style={styles.composerConfigButton} accessibilityLabel="语音配置" disabled={!writable} onPress={writable ? onVoiceSettings : undefined}>
-                <AppIcon name="语音" />
-              </Pressable>
+        {mayCompose ? (
+          <>
+            {attachments.uploads.map((item: any) => (
+              <View key={item.uploadId} style={styles.attachment}>
+                <Text style={styles.attachmentText}>📎 {item.name}</Text>
+                <Pressable disabled={!writable} onPress={() => writable && attachments.remove(item.uploadId)}>
+                  <Text style={styles.link}>移除</Text>
+                </Pressable>
+              </View>
+            ))}
+            <View style={styles.composer}>
+              {voiceMode && writable ? (
+                <Pressable
+                  style={styles.recordingPanel}
+                  disabled={!writable || audioProcessing}
+                  onPressIn={() => writable && !audioProcessing && onRecordStart()}
+                  onPressOut={() => writable && onRecordEnd()}
+                  onTouchMove={event => {
+                    if (event.nativeEvent.locationY < -34) onRecordCancel();
+                  }}
+                >
+                  <Text style={styles.recordingText}>
+                    {audioProcessing ? '录音上传发送中…' : recording ? '正在录音 · 松手发送 · 上滑取消' : '按住说话'}
+                  </Text>
+                </Pressable>
+              ) : (
+                <TextInput
+                  value={draft}
+                  onChangeText={onDraft}
+                  editable={mayCompose}
+                  multiline
+                  placeholder="输入消息与 AI 聊天"
+                  placeholderTextColor={C.muted}
+                  style={styles.composerInput}
+                />
+              )}
+              <View style={styles.composerActions}>
+                <Pressable
+                  style={styles.iconAction}
+                  disabled={!writable}
+                  onPress={
+                    writable ? (attachments.busy ? attachments.cancel : onAttachmentPress) : undefined
+                  }
+                >
+                  <Text style={styles.iconActionText}>
+                    {attachments.busy ? '×' : '＋'}
+                  </Text>
+                </Pressable>
+                <View style={styles.statusPills}>
+                  <Pressable style={styles.composerConfigButton} accessibilityLabel="选择模型" disabled={!writable} onPress={writable ? onModelSettings : undefined}>
+                    <ModelLogo model={composerModel} />
+                  </Pressable>
+                  <Pressable style={styles.composerConfigButton} accessibilityLabel="思维深度" disabled={!writable} onPress={writable ? onReasoningSettings : undefined}>
+                    <AppIcon name="思维" />
+                  </Pressable>
+                  <Pressable style={styles.composerConfigButton} accessibilityLabel="语音配置" disabled={!writable} onPress={writable ? onVoiceSettings : undefined}>
+                    <AppIcon name="语音" />
+                  </Pressable>
+                </View>
+                <Pressable
+                  style={[styles.iconAction, recording && styles.iconActionActive]}
+                  disabled={!writable}
+                  accessibilityLabel={voiceMode ? '切换键盘' : '切换语音'}
+                  onPress={() => {
+                    if (!writable) return;
+                    onRecordCancel();
+                    setVoiceMode(current => !current);
+                  }}
+                >
+                  <AppIcon name={voiceMode ? '⌨' : '●'} />
+                </Pressable>
+                {activeTurn && !activeTurn.terminal ? (
+                  <Action compact label="停止" onPress={onStop} danger disabled={!writable} />
+                ) : null}
+                <Action
+                  compact
+                  label={activeTurn && !activeTurn.terminal ? '排队' : '发送'}
+                  onPress={onSend}
+                  disabled={
+                    !canSubmit ||
+                    (writable && (attachments.busy || recording)) ||
+                    (!draft.trim() && !attachments.uploads.length)
+                  }
+                />
+              </View>
             </View>
-            <Pressable
-              style={[styles.iconAction, recording && styles.iconActionActive]}
-              disabled={!writable}
-              accessibilityLabel={voiceMode ? '切换键盘' : '切换语音'}
-              onPress={() => {
-                if (!writable) return;
-                onRecordCancel();
-                setVoiceMode(current => !current);
-              }}
-            >
-              <AppIcon name={voiceMode ? '⌨' : '●'} />
-            </Pressable>
-            {activeTurn && !activeTurn.terminal ? (
-              <Action compact label="停止" onPress={onStop} danger disabled={!writable} />
-            ) : null}
-            <Action
-              compact
-              label={activeTurn && !activeTurn.terminal ? '排队' : '发送'}
-              onPress={onSend}
-              disabled={
-                !canSubmit ||
-                (writable && (attachments.busy || recording)) ||
-                (!draft.trim() && !attachments.uploads.length)
-              }
-            />
-          </View>
-        </View>
+          </>
+        ) : null}
       </KeyboardDock>
       </ConversationMediaRefreshContext.Provider>
     );
@@ -2967,7 +2971,6 @@ const baseStyles = StyleSheet.create({
     padding: 10,
     gap: 8,
   },
-  composerReadOnly: {opacity: 0.62},
   composerInput: {
     minHeight: 46,
     maxHeight: 110,

@@ -916,14 +916,21 @@ test.each([
   ['unknown', '控制权待确认', true],
   ['desktop', 'Desktop 控制中，接管会话', false],
   ['other_device', '其他手机控制中，接管会话', false],
-])('shows title control for %s and only allows drafts while write permission is being recovered', async (owner, label, editable) => {
+  ['none', '未接管，接管会话', false],
+])('shows title control for %s and hides the composer when observing', async (owner, label, showComposer) => {
   openConfigSession(); mockControlOwner = owner; mockCanWrite = false;
   let root!: TestRenderer.ReactTestRenderer;
   try {
     await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
     await enterFixtureChat(root);
     expect(root.root.findAllByType(Text).some(node => node.props.children === '桌面端控制中')).toBe(false);
-    expect(root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')?.props.editable).toBe(editable);
+    const composer = root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天');
+    if (showComposer) expect(composer?.props.editable).toBe(true);
+    else expect(composer).toBeUndefined();
+    const labels = ['选择模型', '思维深度', '语音配置', '切换语音', '发送'];
+    for (const name of labels) {
+      expect(root.root.findAll(node => node.props.accessibilityLabel === name).length > 0).toBe(showComposer);
+    }
     expect(root.root.findAll(node => node.props.accessibilityLabel === label && node.props.onPress)[0]?.props.disabled).toBe(owner === 'unknown');
   } finally {if (root) await act(async () => root.unmount());}
 });
@@ -940,8 +947,23 @@ test('hands a running conversation back without stopping generation or replacing
   await confirmFixtureControl(root, '手机控制中，交还 Desktop');
   expect(mockHandoffConversation).toHaveBeenCalledWith('conversation-shell-fixture');
   expect(mockCancel).not.toHaveBeenCalled(); expect(mockActiveTurn).toBe(original);
-  expect(root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')!.props.value).toBe('unsent draft');
-  await act(async () => root.unmount());
+  const chatList = root.root.findByType(ConversationMessageList);
+  const composer = () => root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天');
+  try {
+    mockControlOwner = 'desktop'; mockCanWrite = false;
+    await act(async () => root.update(<WorkspaceShell {...props} />));
+    expect(composer()).toBeUndefined();
+    expect(root.root.findAll(node => node.props.accessibilityLabel === '停止')).toHaveLength(0);
+    expect(root.root.findByType(ConversationMessageList)).toBe(chatList);
+    await confirmFixtureControl(root, 'Desktop 控制中，接管会话');
+    expect(mockTakeoverConversation).toHaveBeenCalledWith('conversation-shell-fixture');
+    mockControlOwner = 'this_device'; mockCanWrite = true;
+    await act(async () => root.update(<WorkspaceShell {...props} />));
+    expect(composer()?.props.value).toBe('unsent draft');
+    expect(composer()?.props.editable).toBe(true);
+    expect(root.root.findByType(ConversationMessageList)).toBe(chatList);
+    expect(mockCancel).not.toHaveBeenCalled();
+  } finally {await act(async () => root.unmount());}
 });
 
 test('asks Desktop to arbitrate takeover even when Mobile still caches an old busy turn', async () => {
