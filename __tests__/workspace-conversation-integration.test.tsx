@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
-import {AppState, Text} from 'react-native';
+import {Alert, AppState, ScrollView, Text, Vibration} from 'react-native';
 import {WorkspaceShell} from '../src/components/WorkspaceShell';
 import {ConversationMessageList} from '../src/components/ConversationMessageList';
 import {ConversationMenu} from '../src/components/ConversationMenu';
@@ -24,7 +24,7 @@ function button(root: TestRenderer.ReactTestRenderer, label: string) {
 }
 function fixture(opened: boolean) {
   const admitted = deferred(), completed = deferred();
-  let created = false, moved = false;
+  let created = false, moved = false, mobileControlled = true;
   let pendingQueries = 0;
   const queryRouter = createBusinessRouter(async method => {
     if (method === 'remote.contract.negotiate') return {selected: {major: 1, minor: 1}, capabilities: ['command.durable.v1'], serverEpoch: 'integration', limits: {eventRetention: 512, operationRetentionMs: 1800000}};
@@ -45,15 +45,19 @@ function fixture(opened: boolean) {
     if (method === 'conversation.assistants.list') return {assistants: [{code: 'Code', name: 'Create Synthetic', icon: ''}]};
     if (method === 'workspace.assistants.list') return {assistants: []};
     if (method === 'conversation.list') return {configured: true, conversations: created ? [summary(C), summary(A)] : [summary(A)], page: {hasMore: false, nextCursor: null, limit: 100}};
-    if (method === 'conversation.opened.list') return {sessions: opened ? [session] : []};
+    if (method === 'conversation.opened.list') return {sessions: opened ? [{...session, controlledByThisDevice: mobileControlled, mobileControlled}] : []};
     if (method === 'conversation.messages.list') return {conversation: {conversationId: params?.conversationId}, messages: params?.conversationId === A ? [{uiMessageId: 'old-message', role: 'user', order: 1, payload: {content: 'OLD CONTENT MUST NOT BE NEW CHAT'}}] : [], page: {hasMore: false, nextBeforeUiOrder: null, pageSize: 50}};
-    if (method === 'conversation.open') return {mobileControlled: true};
+    if (method === 'conversation.open') return {mobileControlled};
+    if (method === 'conversation.handoff') {mobileControlled = false; return {ok: true};}
+    if (method === 'conversation.takeover') {mobileControlled = true; return {ok: true};}
     if (method === 'remote.status.get') return {capabilities: ['conversation.project.set', 'conversation.delete']};
     if (method === 'conversation.request.get') return params?.requestId === 'create-integration-command' ? queryRouter.route(method, params!, 20000, 'poll-create-fixture', Date.now()) : {terminal: true, event: 'conversation.operation.completed', result: {}};
     return {};
   });
-  const tracked = jest.fn((_id: string, method: string) => {
+  let sends = 0;
+  const tracked = jest.fn((_id: string, method: string, _params?: Record<string, unknown>, _timeout?: number) => {
     if (method === 'conversation.create') return {requestId: 'create-integration-command', response: admitted.promise};
+    if (method === 'conversation.send') return {requestId: `fixture-send-${++sends}`, response: Promise.resolve({accepted: true})};
     moved = true;
     return {requestId: 'move-integration-command', response: Promise.resolve({accepted: true})};
   });
@@ -101,4 +105,67 @@ it('reloads catalog after moving an unopened long-pressed conversation, without 
   const updatedDrawer = root.root.findAll(node => typeof node.props.onConversationMenu === 'function')[0];
   expect(updatedDrawer.props.byProject.get('target-project')[0].conversationId).toBe(A);
   await act(async () => root.unmount());
+});
+
+function selectFixtureChat(root: TestRenderer.ReactTestRenderer) {
+  const drawer = root.root.findAll(node => typeof node.props.onConversationMenu === 'function')[0];
+  drawer.props.onSelectConversation(A);
+}
+
+it('keeps the composer usable while connecting and drains text once after fresh control', async () => {
+  const f = fixture(true);
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    await act(async () => selectFixtureChat(root));
+    const offline = {...f.props.desktop, status: '连接中' as const, detail: '正在重连…'};
+    await act(async () => root.update(<WorkspaceShell {...f.props} desktop={offline} />));
+    const input = () => root.root.findAll(node => node.props.placeholder === '输入消息与 AI 聊天' && typeof node.props.onChangeText === 'function')[0];
+    expect(input().props.editable).toBe(true);
+    expect(JSON.stringify(root.toJSON())).not.toMatch(/正在重连|网络连接已断开/);
+    await act(async () => input().props.onChangeText('synthetic offline message'));
+    const send = root.root.findAll(node => node.props.accessibilityLabel === '发送' && typeof node.props.onPress === 'function')[0];
+    await act(async () => send.props.onPress());
+    expect(f.tracked).not.toHaveBeenCalled();
+    expect(input().props.value).toBe('');
+    expect(JSON.stringify(root.toJSON())).toContain('synthetic offline message');
+    await act(async () => root.update(<WorkspaceShell {...f.props} desktop={{...offline, reconnectFailed: true}} />));
+    expect(JSON.stringify(root.toJSON())).toContain('网络连接已断开');
+    await act(async () => root.update(<WorkspaceShell {...f.props} desktop={{...f.props.desktop, connectionGeneration: 2}} />));
+    expect(f.tracked.mock.calls.filter(call => call[1] === 'conversation.send')).toEqual([[f.props.desktop.id, 'conversation.send', {conversationId: A, text: 'synthetic offline message', uploadIds: []}, 30000]]);
+    expect(JSON.stringify(root.toJSON())).not.toContain('网络连接已断开');
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
+it('shows navigator only on manual scrolling and confirms title-bar handoff before vibrating', async () => {
+  jest.useFakeTimers();
+  const f = fixture(true);
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  const vibrate = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => undefined);
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    await act(async () => selectFixtureChat(root));
+    const byLabel = (label: string) => root.root.findAll(node => node.props.accessibilityLabel === label);
+    const scroll = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
+    const move = (y: number) => scroll.props.onScroll({nativeEvent: {contentOffset: {y}, contentSize: {height: 500}, layoutMeasurement: {height: 200}}});
+    await act(async () => move(30));
+    expect(byLabel('跳到顶部')).toHaveLength(0);
+    await act(async () => {scroll.props.onScrollBeginDrag(); move(70); scroll.props.onScrollEndDrag();});
+    expect(byLabel('跳到顶部').length).toBeGreaterThan(0);
+    await act(async () => {jest.advanceTimersByTime(1601);});
+    expect(byLabel('跳到顶部')).toHaveLength(0);
+    const control = byLabel('手机控制中，交还 Desktop').find(node => typeof node.props.onPress === 'function')!;
+    await act(async () => control.props.onPress());
+    expect(alert.mock.lastCall?.[0]).toBe('交还给桌面端？');
+    expect(vibrate).not.toHaveBeenCalled();
+    expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.handoff')).toBe(false);
+    await act(async () => alert.mock.lastCall?.[2]?.find(item => item.text === '确定')?.onPress?.());
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.handoff')).toBe(true);
+    const take = byLabel('Desktop 控制中，接管会话').find(node => typeof node.props.onPress === 'function')!;
+    await act(async () => take.props.onPress());
+    expect(alert.mock.lastCall?.[0]).toBe('接管会话？');
+    expect(vibrate).toHaveBeenCalledTimes(1);
+  } finally {if (root) await act(async () => root.unmount()); jest.useRealTimers();}
 });

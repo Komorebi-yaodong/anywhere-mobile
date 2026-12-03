@@ -19,6 +19,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  Vibration,
 
   View,
 } from 'react-native';
@@ -266,6 +267,7 @@ export function WorkspaceShell({
   const workspace = useConversationWorkspace({
     desktopId: desktop.id,
     desktopStatus: desktop.status,
+    connectionGeneration: desktop.connectionGeneration,
     request,
     requestTracked,
     subscribeEvents,
@@ -320,7 +322,16 @@ export function WorkspaceShell({
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('agents');
   const [settingsRefreshSignal, setSettingsRefreshSignal] = useState(0);
 
-  const [draft, setDraft] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = drafts[workspace.selectedConversationId] || '';
+  const updateDraft = (id: string, value: string) => setDrafts(current => {
+    if (!id) return current;
+    if (value) return {...current, [id]: value};
+    const next = {...current};
+    delete next[id];
+    return next;
+  });
+  const setDraft = (value: string) => updateDraft(workspace.selectedConversationId, value);
   const [assistantAvatar, setAssistantAvatar] = useState('');
   const [agentAvatarResources, setAgentAvatarResources] = useState<Record<string, AvatarResourceMetadata>>({});
   const [agentAvatarCaches, setAgentAvatarCaches] = useState<Record<string, AvatarCache>>({});
@@ -717,6 +728,11 @@ export function WorkspaceShell({
 
   const connected = desktop.status === '在线';
   const controlledByMobile = workspace.canControlConversation(workspace.selectedConversationId);
+  const controlOwner = workspace.conversationControlOwner || (controlledByMobile ? 'this_device' : 'unknown');
+  const localSends = (workspace.localSends || []).filter(item => item.conversationId === workspace.selectedConversationId);
+  const hasLocalPending = localSends.some(item => item.state !== 'failed' && item.state !== 'unknown');
+  const canWriteDirectly = connected && controlledByMobile && !workspace.showingPreview;
+  const mayCompose = Boolean(workspace.selectedConversationId) && (!connected || canWriteDirectly || controlOwner === 'unknown' || controlOwner === 'this_device');
   const selectedOpenedSession = workspace.openedSessions.find(item => item.conversationId === workspace.selectedConversationId);
   const selectedTurn = workspace.activeTurn?.conversationId === workspace.selectedConversationId ? workspace.activeTurn : null;
   const executionBusy = workspace.authoritativeRuntime
@@ -737,7 +753,7 @@ export function WorkspaceShell({
     }
   }, [selectedOpenedSession, workspace.activeTurn, workspace.selectedConversationId]);
   const requireControl = () => {
-    if (!connected) { setNotice('正在连接，请稍候'); return false; }
+    if (!connected) return false;
     if (controlledByMobile) return true;
     setNotice(workspace.conversationControlOwner === 'desktop' ? '该会话正在由 Desktop 控制，请先点击“接管会话”。' : '会话状态尚未确认，请刷新后重试。');
     return false;
@@ -919,23 +935,25 @@ export function WorkspaceShell({
   };
 
   const send = async () => {
-    if (!requireControl()) return;
     const text = draft.trim();
-    if (
-      (!text && attachments.uploads.length === 0) ||
-      !workspace.selectedConversationId
-    )
+    const id = workspace.selectedConversationId;
+    if (!id || (!text && !attachments.uploads.length) || !mayCompose) return;
+    if (!canWriteDirectly || hasLocalPending) {
+      if (!text || attachments.uploads.length) return;
+      try {
+        if (workspace.stageLocalSend(text)) setDraft('');
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : '无法加入待发队列。');
+      }
       return;
+    }
     setDraft('');
     try {
-      await workspace.sendMessage(
-        text,
-        attachments.uploads.map(item => item.uploadId),
-      );
-      attachments.markSubmitted();
+      await workspace.sendMessage(text, attachments.uploads.map(item => item.uploadId));
+      if (currentConversation.current === id) attachments.markSubmitted();
     } catch (error) {
-      setDraft(text);
-      setNotice(error instanceof Error ? error.message : '发送失败。');
+      setDrafts(current => ({...current, [id]: current[id] ? `${text}\n${current[id]}` : text}));
+      if (currentConversation.current === id) setNotice(error instanceof Error ? error.message : '发送失败。');
     }
   };
 
@@ -963,6 +981,31 @@ export function WorkspaceShell({
     } catch (error) {
       setNotice(workspaceNotice(error, '暂时无法交还，请刷新会话后重试。'));
     }
+  };
+
+  const controlContext = useRef({id: '', owner: '', connected: false, busy: false});
+  controlContext.current = {id: workspace.selectedConversationId, owner: controlOwner, connected, busy: recording || attachments.busy || photoBusy || audio.processing};
+  const controlChanging = useRef(false);
+  useEffect(() => () => {controlContext.current.connected = false;}, []);
+  const confirmControlChange = () => {
+    const selected = controlContext.current;
+    if (!selected.id || !selected.connected || selected.owner === 'unknown' || controlChanging.current) return;
+    const handoff = selected.owner === 'this_device';
+    if (handoff && selected.busy) {
+      setNotice('请先完成或取消录音、附件上传，再交还 Desktop。');
+      return;
+    }
+    Alert.alert(handoff ? '交还给桌面端？' : '接管会话？', handoff ? '交还后可继续在手机上查看。' : '接管后可在这台手机上发送，桌面端仍可查看。', [
+      {text: '取消', style: 'cancel'},
+      {text: '确定', onPress: () => {
+        const current = controlContext.current;
+        if (!current.connected || current.id !== selected.id || current.owner !== selected.owner ||
+          (handoff && current.busy) || controlChanging.current) return;
+        controlChanging.current = true;
+        Vibration.vibrate(30);
+        (handoff ? handoffSelectedConversation() : takeoverSelectedConversation()).finally(() => {controlChanging.current = false;});
+      }},
+    ]);
   };
 
   const closeOpenedSession = (item: OpenedConversationSession) => {
@@ -1092,7 +1135,7 @@ export function WorkspaceShell({
   const conversationTasks = Array.isArray(workspace.tasks) ? workspace.tasks : [];
 
 
-  const selectedTitle = workspace.selectedConversation?.title || '新聊天';
+  const selectedTitle = workspace.selectedConversation?.title || workspace.previewTitle || '新聊天';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -1103,8 +1146,20 @@ export function WorkspaceShell({
           label="打开侧边栏"
           onPress={() => setDrawerOpen(true)}
         />
+        <View style={styles.titleGroup}>
+        {mode === 'chat' && workspace.selectedConversationId ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={controlOwner === 'this_device' ? '手机控制中，交还 Desktop' : controlOwner === 'desktop' ? 'Desktop 控制中，接管会话' : controlOwner === 'none' ? '未接管，接管会话' : controlOwner === 'other_device' ? '其他手机控制中，接管会话' : '控制权待确认'}
+            disabled={!connected || controlOwner === 'unknown'}
+            onPress={confirmControlChange}
+            style={styles.titleControl}
+          >
+            <AppIcon name={controlOwner === 'this_device' || controlOwner === 'other_device' ? 'mobileControl' : controlOwner === 'desktop' ? 'desktopControl' : 'about'} size={18} color={controlOwner === 'unknown' ? C.muted : C.primary} />
+          </Pressable>
+        ) : null}
         <Pressable
-          style={styles.titlePress}
+          style={[styles.titlePress, mode === 'chat' && styles.chatTitlePress]}
           onPress={() => {
             if (mode !== 'chat') return;
             if (!requireControl()) return;
@@ -1121,8 +1176,9 @@ export function WorkspaceShell({
               ? settingsTitle(settingsSection)
               : desktop.name}
           </Text>
-          {mode !== 'settings' && mode !== 'chat' ? <Text numberOfLines={1} style={styles.subtitle}>{desktop.status === '在线' ? '已连接' : desktop.status}</Text> : null}
+          {mode !== 'settings' && mode !== 'chat' && connected ? <Text numberOfLines={1} style={styles.subtitle}>已连接</Text> : null}
         </Pressable>
+        </View>
         {mode !== 'chat' ? <IconButton icon={theme.mode === 'system' ? 'system' : theme.dark ? 'moon' : 'sun'} label="主题设置" onPress={() => setAppearanceOpen(true)} /> : null}
 
         <IconButton
@@ -1130,7 +1186,7 @@ export function WorkspaceShell({
           label="刷新"
           onPress={() => {
             if (!connected) {
-              onReconnect?.().catch(error => setNotice(workspaceNotice(error, '重连失败，请稍后重试。')));
+              onReconnect?.().catch(() => undefined);
               return;
             }
             if (mode === 'chat') workspace.refreshMessages();
@@ -1171,14 +1227,13 @@ export function WorkspaceShell({
           onCancel={() => {photoController.current?.abort();setPhotoNotice('已取消上传。');}}
           onClose={() => {setPhotoNotice('');setNotice('');}} />
       ) : null}
-      {!connected ? <View accessibilityLabel="连接恢复状态" style={styles.connectionBanner}><Text style={styles.connectionBannerText}>{desktop.detail || '正在连接…'}</Text></View> : null}
+      {!connected && (desktop.reconnectFailed || desktop.status === '错误') ? (
+        <View pointerEvents="none" style={styles.connectionBubble}>
+          <Text accessibilityRole="alert" style={styles.connectionBubbleText}>网络连接已断开</Text>
+        </View>
+      ) : null}
       <View style={styles.retainedWorkspace} pointerEvents="auto">
-      {!connected && !bootstrap && mode !== 'chat' && mode !== 'settings' ? (
-        <Empty
-          title="正在连接 Desktop"
-          text={desktop.detail || '请确认远程服务仍在运行。'}
-        />
-      ) : !workspace.configured && mode !== 'settings' && mode !== 'router' ? (
+      {!workspace.configured && mode !== 'settings' && mode !== 'router' && !workspace.showingPreview ? (
         <Empty
           title="Desktop 尚未配置会话目录"
           text="请先在 Desktop 完成会话保存位置配置。"
@@ -1256,11 +1311,13 @@ export function WorkspaceShell({
             if (!requireControl()) return;
             setMessageAction({method: 'conversation.message.delete', uiMessageId: message.uiMessageId});
           }}
-          writable={connected && controlledByMobile}
-          controlOwner={workspace.conversationControlOwner || (controlledByMobile ? 'this_device' : 'unknown')}
+          writable={canWriteDirectly}
+          mayCompose={mayCompose}
+          canSubmit={mayCompose && (!attachments.uploads.length || (canWriteDirectly && !hasLocalPending))}
+          controlOwner={controlOwner}
           connected={connected}
-          onTakeover={takeoverSelectedConversation}
-          onHandoff={handoffSelectedConversation}
+          localSends={localSends}
+          onRemoveLocal={workspace.removeLocalSend}
           attachments={attachments}
           draft={draft}
           onDraft={setDraft}
@@ -1643,10 +1700,12 @@ const ChatPage = React.forwardRef<
     onEdit: (message: RemoteMessage) => void;
     onDelete: (message: RemoteMessage) => void;
     writable: boolean;
+    mayCompose: boolean;
+    canSubmit: boolean;
     controlOwner: string;
     connected?: boolean;
-    onTakeover: () => void;
-    onHandoff: () => void;
+    localSends: Array<{id: number; text: string; state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'}>;
+    onRemoveLocal: (id: number) => void;
     attachments: any;
     draft: string;
     onDraft: (value: string) => void;
@@ -1683,10 +1742,12 @@ const ChatPage = React.forwardRef<
       onEdit,
       onDelete,
       writable,
+      mayCompose,
+      canSubmit,
       controlOwner,
       connected = true,
-      onTakeover,
-      onHandoff,
+      localSends,
+      onRemoveLocal,
       attachments,
       draft,
       onDraft,
@@ -1714,6 +1775,22 @@ const ChatPage = React.forwardRef<
     const [voiceMode, setVoiceMode] = useState(false);
     const list = useRef<ConversationMessageListHandle>(null);
     const [pinned, setPinned] = useState(true);
+    const [navigatorVisible, setNavigatorVisible] = useState(false);
+    const navigatorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const lastScrollAt = useRef(0);
+    const showNavigator = useCallback(() => {
+      lastScrollAt.current = Date.now();
+      if (navigatorTimer.current) return;
+      setNavigatorVisible(true);
+      const hide = () => {
+        const remaining = 1600 - (Date.now() - lastScrollAt.current);
+        if (remaining > 0) {navigatorTimer.current = setTimeout(hide, remaining); return;}
+        navigatorTimer.current = undefined;
+        setNavigatorVisible(false);
+      };
+      navigatorTimer.current = setTimeout(hide, 1600);
+    }, []);
+    useEffect(() => () => clearTimeout(navigatorTimer.current), []);
     React.useImperativeHandle(ref, () => list.current!);
     const lastVisibleMessage = [...messages]
       .reverse()
@@ -1726,6 +1803,7 @@ const ChatPage = React.forwardRef<
     const actions = useRef({onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice});
     actions.current = {onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice};
     const navigate = (target: 'top' | 'previous' | 'next' | 'bottom') => {
+      showNavigator();
       if (target === 'top') list.current?.top();
       else if (target === 'bottom') list.current?.bottom();
       else list.current?.adjacent(target === 'previous' ? -1 : 1);
@@ -1745,6 +1823,7 @@ const ChatPage = React.forwardRef<
           style={styles.chatMessages}
           contentContainerStyle={styles.messageList}
           onPinnedChange={setPinned}
+          onUserScroll={showNavigator}
 
           onOlder={onOlder}
           hasOlder={hasOlder}
@@ -1789,14 +1868,14 @@ const ChatPage = React.forwardRef<
             />
           )}
         />
-        <View pointerEvents="box-none" accessibilityLabel="消息导航居中区域" style={styles.chatNavigatorDock}>
+        {navigatorVisible ? <View pointerEvents="box-none" accessibilityLabel="消息导航居中区域" style={styles.chatNavigatorDock}>
         <View style={styles.chatNavigator}>
           <Pressable accessibilityLabel="跳到顶部" style={styles.chatNavigatorButton} onPress={() => navigate('top')}><AppIcon name="top" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="上一条消息" style={styles.chatNavigatorButton} onPress={() => navigate('previous')}><AppIcon name="↑" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="下一条消息" style={styles.chatNavigatorButton} onPress={() => navigate('next')}><AppIcon name="↓" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="跳到底部" style={[styles.chatNavigatorButton, pinned && styles.chatNavigatorButtonActive]} onPress={() => navigate('bottom')}><AppIcon name="bottom" size={17} color={C.primary} /></Pressable>
         </View>
-        </View>
+        </View> : null}
         </View>
 
         {liveChoices.map(([toolCallId, pending]) => (
@@ -1807,6 +1886,14 @@ const ChatPage = React.forwardRef<
             writable={writable}
             onSubmit={onSubmitChoice}
           />
+        ))}
+        {localSends.map(item => (
+          <View key={`local:${item.id}`} style={styles.queueItem}>
+            <Text numberOfLines={2} style={styles.queueText}>
+              {item.state === 'failed' ? '未发送' : item.state === 'unknown' ? '发送结果未确认' : item.state === 'checking' ? '发送待确认' : item.state === 'sending' ? '正在发送' : connected && controlOwner === 'desktop' ? '待发送 · 接管后发送' : '待发送'} · {item.text}
+            </Text>
+            {item.state !== 'sending' && item.state !== 'checking' ? <Pressable accessibilityLabel="移除本机待发" onPress={() => onRemoveLocal(item.id)}><Text style={styles.link}>移除</Text></Pressable> : null}
+          </View>
         ))}
         {queuedSends.map(item => (
           <View key={item.requestId} style={styles.queueItem}>
@@ -1831,13 +1918,8 @@ const ChatPage = React.forwardRef<
             </Pressable>
           </View>
         ))}
-        {connected && controlOwner === 'desktop' ? (
-          <View style={styles.observerBanner}>
-            <Text style={styles.observerText}>桌面端控制中</Text>
-          </View>
-        ) : null}
-        <View style={[styles.composer, !writable && styles.composerReadOnly]}>
-          {voiceMode ? (
+        <View style={[styles.composer, !mayCompose && styles.composerReadOnly]}>
+          {voiceMode && writable ? (
             <Pressable
               style={styles.recordingPanel}
               disabled={!writable || audioProcessing}
@@ -1855,7 +1937,7 @@ const ChatPage = React.forwardRef<
             <TextInput
               value={draft}
               onChangeText={onDraft}
-              editable={writable}
+              editable={mayCompose}
               multiline
               placeholder="输入消息与 AI 聊天"
               placeholderTextColor={C.muted}
@@ -1905,22 +1987,13 @@ const ChatPage = React.forwardRef<
               label={activeTurn && !activeTurn.terminal ? '排队' : '发送'}
               onPress={onSend}
               disabled={
-                !writable ||
-                attachments.busy ||
-                recording ||
+                !canSubmit ||
+                (writable && (attachments.busy || recording)) ||
                 (!draft.trim() && !attachments.uploads.length)
               }
             />
           </View>
         </View>
-        <Pressable
-          style={[styles.conversationControl, (!connected || (!writable && controlOwner === 'this_device')) && styles.disabled]}
-          disabled={!connected || (!writable && controlOwner === 'this_device')}
-          onPress={controlOwner === 'this_device' ? onHandoff : onTakeover}
-          accessibilityLabel={controlOwner === 'this_device' ? '交还 Desktop' : '接管会话'}
-        >
-          <Text style={styles.conversationControlText}>{controlOwner === 'this_device' ? '交还 Desktop' : '接管会话'}</Text>
-        </Pressable>
       </KeyboardDock>
       </ConversationMediaRefreshContext.Provider>
     );
@@ -2645,6 +2718,9 @@ const baseStyles = StyleSheet.create({
     borderRadius: 17,
   },
   topIconText: { fontSize: 18, color: C.icon, fontWeight: '600' },
+  titleGroup: {flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minWidth: 0},
+  titleControl: {minWidth: 34, minHeight: 44, justifyContent: 'center', alignItems: 'center'},
+  chatTitlePress: {flex: 0, flexShrink: 1},
   titlePress: { flex: 1, alignItems: 'center', minWidth: 0 },
   title: { fontSize: 16, color: C.text, fontWeight: '600' },
   subtitle: { fontSize: 10, color: C.muted, marginTop: 1 },
@@ -2891,38 +2967,7 @@ const baseStyles = StyleSheet.create({
     padding: 10,
     gap: 8,
   },
-  observerBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginHorizontal: 10,
-    marginTop: 8,
-    padding: 10,
-    borderRadius: 16,
-    backgroundColor: C.primarySoft,
-  },
-  observerText: {flex: 1, color: '#8C432F', fontSize: 12, lineHeight: 18},
   composerReadOnly: {opacity: 0.62},
-  conversationControl: {
-    position: 'absolute',
-    right: 18,
-    bottom: 104,
-    minHeight: 40,
-    justifyContent: 'center',
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: C.line,
-    backgroundColor: C.surface,
-    shadowColor: '#372C26',
-    shadowOpacity: 0.14,
-    shadowRadius: 9,
-    shadowOffset: {width: 0, height: 3},
-    elevation: 4,
-  },
-  conversationControlText: {color: C.primary, fontSize: 12, fontWeight: '600'},
-
   composerInput: {
     minHeight: 46,
     maxHeight: 110,
@@ -3093,8 +3138,8 @@ const baseStyles = StyleSheet.create({
   usageVisible: {flex: 1, minHeight: 0},
   usageHidden: {display: 'none'},
 
-  connectionBanner: {paddingHorizontal: 16, paddingVertical: 10, backgroundColor: C.surfaceMuted},
-  connectionBannerText: {color: C.muted, fontSize: 12, lineHeight: 18},
+  connectionBubble: {position: 'absolute', top: 62, alignSelf: 'center', zIndex: 8, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, backgroundColor: C.surfaceMuted},
+  connectionBubbleText: {color: C.text, fontSize: 13, lineHeight: 18},
 
   openedSessionMeta: {color: C.muted, fontSize: 11, lineHeight: 16},
 

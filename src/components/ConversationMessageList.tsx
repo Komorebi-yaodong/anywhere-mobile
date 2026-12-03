@@ -29,8 +29,9 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   contentContainerStyle?: StyleProp<ViewStyle>;
   onPinnedChange: (pinned: boolean) => void;
   onOlder?: () => void;
+  onUserScroll?: () => void;
   hasOlder?: boolean;
-}>(function ConversationMessageListView({messages, renderMessage, header, footer, style, contentContainerStyle, onPinnedChange, onOlder, hasOlder}, ref) {
+}>(function ConversationMessageListView({messages, renderMessage, header, footer, style, contentContainerStyle, onPinnedChange, onOlder, onUserScroll, hasOlder}, ref) {
   const host = useRef<ScrollView>(null);
   const rows = useRef(messages);
   rows.current = messages;
@@ -159,6 +160,7 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       onMomentumScrollEnd={() => { navigationTarget.current = undefined; endDrag(); }}
       onScroll={event => {
         const {contentOffset, layoutMeasurement, contentSize} = event.nativeEvent;
+        if (geometry.current.interacting && Math.abs(contentOffset.y - geometry.current.offset) >= 1) onUserScroll?.();
         geometry.current.offset = contentOffset.y;
         geometry.current.viewport = layoutMeasurement.height;
         scroll.onScroll(contentOffset.y, layoutMeasurement.height, contentSize.height);

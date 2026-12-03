@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import {Image, ScrollView, Text, TextInput, StyleSheet, View} from 'react-native';
+import {Alert, Image, ScrollView, Text, TextInput, StyleSheet, View} from 'react-native';
 import {
   filterSessionMcpServers,
   filterSessionSkills,
@@ -674,6 +674,27 @@ test('keeps pinned geometry and message navigation within the visible message ra
 });
 
 
+async function scrollFixtureChat(root: TestRenderer.ReactTestRenderer) {
+  const list = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
+  await act(async () => {
+    list.props.onScrollBeginDrag();
+    list.props.onScroll({nativeEvent: {contentOffset: {y: 56}, layoutMeasurement: {height: 300}, contentSize: {height: 600}}});
+    list.props.onScrollEndDrag();
+  });
+}
+
+async function confirmFixtureControl(root: TestRenderer.ReactTestRenderer, label: string) {
+  const dialog = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  try {
+    const control = root.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0];
+    expect(control.props.disabled).not.toBe(true);
+    await act(async () => control.props.onPress());
+    const confirm = dialog.mock.lastCall?.[2]?.find(action => action.text === '确定');
+    expect(confirm).toBeDefined();
+    await act(async () => confirm?.onPress?.());
+  } finally {dialog.mockRestore();}
+}
+
 test('keeps the real directory bubble followed by user, tool and assistant messages with one navigator', async () => {
   openConfigSession();
   const props = workspaceProps();
@@ -691,6 +712,8 @@ test('keeps the real directory bubble followed by user, tool and assistant messa
   expect(list.props.messages.map((row: any) => row.uiMessageId)).toEqual(['directory-ui', 'after-user-ui', 'after-tool-ui', 'after-reply-ui']);
   expect(JSON.stringify(root.toJSON())).toContain('后续用户消息');
   expect(JSON.stringify(root.toJSON())).toContain('目录之后的回复');
+  expect(root.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === '消息导航居中区域')).toHaveLength(0);
+  await scrollFixtureChat(root);
   expect(root.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === '消息导航居中区域')).toHaveLength(1);
   expect(root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '代码横向滚动')?.props.removeClippedSubviews).toBe(false);
   await act(async () => root.unmount());
@@ -733,6 +756,7 @@ test('stream notifications never manufacture message cards or regroup the Deskto
   expect(details()[0]).toBe(mountedPanel);
   expect(root.root.findAllByType(Text).some(node => node.props.children === desktopToolOutput)).toBe(true);
   expect(root.root.findAllByType(Text).some(node => node.props.children === '[已隐藏敏感内容]')).toBe(false);
+  await scrollFixtureChat(root);
   const dock = root.root.findAll(node => node.props.accessibilityLabel === '消息导航居中区域')[0];
   expect(StyleSheet.flatten(dock.props.style)).toMatchObject({top: 0, bottom: 0, justifyContent: 'center'});
   mockWorkspaceMessages = [mockWorkspaceMessages[1]];
@@ -781,6 +805,7 @@ test('renders one theme-consistent right navigation rail and resends only the fi
   let root!: TestRenderer.ReactTestRenderer;
   await act(async () => { root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />); });
   await enterFixtureChat(root);
+  await scrollFixtureChat(root);
   for (const label of ['跳到顶部', '上一条消息', '下一条消息', '跳到底部']) {
     expect(root.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')).toHaveLength(1);
   }
@@ -886,14 +911,21 @@ test('offers a close action only for a session controlled by this Mobile device'
 });
 
 
-test.each(['this_device', 'unknown', 'desktop', 'other_device'])('shows Desktop control only for confirmed desktop ownership, not %s without write permission', async owner => {
- openConfigSession(); mockControlOwner = owner; mockCanWrite = false;
- let root!: TestRenderer.ReactTestRenderer;
- await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);}); await enterFixtureChat(root);
- expect(root.root.findAllByType(Text).some(node => node.props.children === '桌面端控制中')).toBe(owner === 'desktop');
- expect(root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')!.props.editable).toBe(false);
- expect(root.root.findAll(node => node.props.accessibilityLabel === (owner === 'this_device' ? '交还 Desktop' : '接管会话') && node.props.onPress)[0].props.disabled).toBe(owner === 'this_device');
- await act(async () => root.unmount());
+test.each([
+  ['this_device', '手机控制中，交还 Desktop', true],
+  ['unknown', '控制权待确认', true],
+  ['desktop', 'Desktop 控制中，接管会话', false],
+  ['other_device', '其他手机控制中，接管会话', false],
+])('shows title control for %s and only allows drafts while write permission is being recovered', async (owner, label, editable) => {
+  openConfigSession(); mockControlOwner = owner; mockCanWrite = false;
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
+    await enterFixtureChat(root);
+    expect(root.root.findAllByType(Text).some(node => node.props.children === '桌面端控制中')).toBe(false);
+    expect(root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')?.props.editable).toBe(editable);
+    expect(root.root.findAll(node => node.props.accessibilityLabel === label && node.props.onPress)[0]?.props.disabled).toBe(owner === 'unknown');
+  } finally {if (root) await act(async () => root.unmount());}
 });
 
 
@@ -905,9 +937,7 @@ test('hands a running conversation back without stopping generation or replacing
   await enterFixtureChat(root);
   const input = root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')!;
   await act(async () => input.props.onChangeText('unsent draft'));
-  const handoff = root.root.findAll(node => node.props.accessibilityLabel === '交还 Desktop' && node.props.onPress)[0];
-  expect(handoff.props.disabled).not.toBe(true);
-  await act(async () => handoff.props.onPress());
+  await confirmFixtureControl(root, '手机控制中，交还 Desktop');
   expect(mockHandoffConversation).toHaveBeenCalledWith('conversation-shell-fixture');
   expect(mockCancel).not.toHaveBeenCalled(); expect(mockActiveTurn).toBe(original);
   expect(root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')!.props.value).toBe('unsent draft');
@@ -921,7 +951,7 @@ test('asks Desktop to arbitrate takeover even when Mobile still caches an old bu
   let root!: TestRenderer.ReactTestRenderer;
   await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
   await enterFixtureChat(root);
-  await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '接管会话' && typeof node.props.onPress === 'function')[0].props.onPress());
+  await confirmFixtureControl(root, 'Desktop 控制中，接管会话');
   expect(mockTakeoverConversation).toHaveBeenCalledWith('conversation-shell-fixture');
   expect(root.root.findAllByType(Text).some(node => node.props.children === '当前会话仍在处理，待本轮结束后可接管。')).toBe(false);
   await act(async () => root.unmount());
@@ -1398,7 +1428,7 @@ test('forces reconnect from the workspace refresh button while offline', async (
 });
 
 
-test('retains chat and draft during a transport reconnect, with sending disabled', async () => {
+test('retains chat and an editable draft during a silent transport reconnect', async () => {
   openConfigSession();
   const props = workspaceProps();
   let root!: TestRenderer.ReactTestRenderer;
@@ -1408,8 +1438,8 @@ test('retains chat and draft during a transport reconnect, with sending disabled
   await act(async () => composer().props.onChangeText('unsent fixture draft'));
   await act(async () => root.update(<WorkspaceShell {...props} desktop={{...props.desktop, status: '离线', detail: '正在恢复连接…'}} />));
   expect(composer().props.value).toBe('unsent fixture draft');
-  expect(composer().props.editable).toBe(false);
-  expect(root.root.findAll(node => node.props.accessibilityLabel === '连接恢复状态').length).toBeGreaterThan(0);
+  expect(composer().props.editable).toBe(true);
+  expect(JSON.stringify(root.toJSON())).not.toMatch(/正在恢复连接|网络连接已断开/);
   await act(async () => root.unmount());
 });
 

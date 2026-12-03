@@ -38,11 +38,12 @@ import {
   Sun,
   Moon,
   Monitor,
+  Smartphone,
 } from 'lucide-react-native';
 import {useTheme} from './theme';
 const icons: Record<string, typeof Home> = {
 
-  sun: Sun, moon: Moon, system: Monitor,
+  sun: Sun, moon: Moon, system: Monitor, desktopControl: Monitor, mobileControl: Smartphone,
   '⌂': Home,
   '☰': Menu,
   '↻': RefreshCw,

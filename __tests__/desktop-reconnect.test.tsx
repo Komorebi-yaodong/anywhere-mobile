@@ -115,6 +115,23 @@ describe('Desktop reconnect lifecycle', () => {
     await act(async () => { root.unmount(); });
   });
 
+  it('keeps two quick recovery attempts silent, then marks failed until the next successful welcome', async () => {
+    let root!: TestRenderer.ReactTestRenderer;
+    try {
+      await act(async () => {root = TestRenderer.create(<Harness />);});
+      mockConnectAttempt.mockRejectedValue(new Error('synthetic transport loss'));
+      await act(async () => {mockClients[0].onStatus('closed', 'transport:network_io');});
+      expect(latest.desktops[0].reconnectFailed).toBe(false);
+      await act(async () => {jest.advanceTimersByTime(1000);});
+      expect(latest.desktops[0].reconnectFailed).toBe(false);
+      await act(async () => {jest.advanceTimersByTime(2000);});
+      expect(latest.desktops[0].reconnectFailed).toBe(true);
+      mockConnectAttempt.mockResolvedValue(undefined);
+      await act(async () => {jest.advanceTimersByTime(4000);});
+      expect(latest.desktops[0]).toMatchObject({status: '在线', reconnectFailed: false});
+    } finally {if (root) await act(async () => root.unmount());}
+  });
+
   it('pauses background retry and immediately restores a disconnected foreground session', async () => {
     let root!: TestRenderer.ReactTestRenderer;
     await act(async () => { root = TestRenderer.create(<Harness />); });

@@ -193,7 +193,7 @@ function AppContent() {
   const activeDesktop = desktops.find(item => item.id === activeDesktopId);
   const retainedWorkspace = activeDesktop ? (
     <View
-      key={activeDesktop.id}
+      key={`${activeDesktop.id}:${activeDesktop.pairedAt}`}
       style={showHome ? styles.hidden : styles.workspace}
     >
       <WorkspaceShell

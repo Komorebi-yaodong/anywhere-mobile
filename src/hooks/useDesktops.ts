@@ -15,6 +15,7 @@ import {RemoteClient, RemoteEventMessage} from '../remote/client';
 import {createEndpointHealth} from '../remote/endpointHealth';
 import {describeConnectionFailure, reconnectDelayMs, stableConnectionMs} from '../remote/connectionDiagnostics';
 import {pairDesktop} from '../remote/pairingClient';
+import {clearConversationPreviews, registerConversationPreviews} from '../services/conversationPreviewCache';
 import {isAvatarCacheValid} from '../services/avatarResourceCache';
 import {
   loadDesktopCredential,
@@ -28,6 +29,7 @@ export type DesktopRuntime = PairedDesktop & {
   status: DesktopStatus;
   detail?: string;
   connectionGeneration?: number;
+  reconnectFailed?: boolean;
 };
 
 
@@ -88,7 +90,7 @@ export function useDesktops() {
     const next = mutationTail.current.catch(() => undefined).then(async () => {
       const before = desktopsRef.current;
       const proposed = change(before);
-      await saveDesktopIndex(proposed.map(({status: _status, detail: _detail, connectionGeneration: _generation, ...desktop}) => desktop));
+      await saveDesktopIndex(proposed.map(({status: _status, detail: _detail, connectionGeneration: _generation, reconnectFailed: _reconnectFailed, ...desktop}) => desktop));
       // Apply only the requested fields to the latest runtime after storage.
       // The mutation callback must be pure: connection callbacks remain sole
       // owners of status/generation while this persistence lane waits.
@@ -205,7 +207,7 @@ export function useDesktops() {
               if (status === 'online') {
                 becameOnline = true;
                 onlineSince = Date.now();
-                update(desktop.id, {status: '在线', detail: undefined, connectionGeneration: generation});
+                update(desktop.id, {status: '在线', detail: undefined, connectionGeneration: generation, reconnectFailed: false});
               } else if (status === 'connecting' || status === 'handshaking') {
                 update(desktop.id, {
                   status: '连接中',
@@ -263,6 +265,7 @@ export function useDesktops() {
           update(desktop.id, {
             status: '离线',
             detail: '所有已配对连接地址均不可用，正在重连。',
+            reconnectFailed: (retryCount.current.get(desktop.id) ?? 0) >= 2,
           });
           scheduleReconnect(desktop);
         }
@@ -292,7 +295,7 @@ export function useDesktops() {
     const previous = clients.current.get(desktopId);
     clients.current.delete(desktopId);
     previous?.close().catch(() => undefined);
-    update(desktopId, {status: '连接中', detail: '正在重新连接…'});
+    update(desktopId, {status: '连接中', detail: '正在重新连接…', reconnectFailed: false});
     await connectRef.current(desktop);
   }, [clearReconnect, update]);
 
@@ -380,7 +383,10 @@ export function useDesktops() {
         if (fresh.some((desktop, index) => desktop.avatarCache !== restored[index].avatarCache)) {
           saveDesktopIndex(fresh).catch(() => undefined);
         }
-        for (const desktop of fresh) registerSettingsDesktop(desktop, request).catch(() => undefined);
+        for (const desktop of fresh) {
+          registerSettingsDesktop(desktop, request).catch(() => undefined);
+          registerConversationPreviews(desktop, request);
+        }
         const runtime = fresh.map(desktop => ({
           ...desktop,
           status: '离线' as const,
@@ -464,10 +470,11 @@ export function useDesktops() {
         await removeDesktopCredential(desktop.id).catch(() => undefined);
         throw error;
       }
+      registerConversationPreviews(namedDesktop, request);
       connect(namedDesktop).catch(() => undefined);
       return namedDesktop;
     },
-    [connect, mutateIndex],
+    [connect, mutateIndex, request],
   );
 
   const rename = useCallback(
@@ -509,7 +516,7 @@ export function useDesktops() {
       const client = clients.current.get(desktop.id);
       clients.current.delete(desktop.id);
       await client?.close().catch(() => undefined);
-      await clearSettings(request, desktop.id);
+      await Promise.all([clearSettings(request, desktop.id), clearConversationPreviews(desktop.id)]);
       await removeDesktopCredential(desktop.id);
       await mutateIndex(current => current.filter(item => item.id !== desktop.id));
     },

@@ -31,6 +31,7 @@ import type {Runtime} from '../../packages/remote-contract';
 
 import {AppState} from 'react-native';
 import {createConversationSnapshots} from '../remote/conversationSnapshots';
+import {peekConversationPreview, readConversationPreview, removeConversationPreview, storeConversationPreview} from '../services/conversationPreviewCache';
 
 export type ActiveConversationTurn = {
   requestId: string;
@@ -49,6 +50,18 @@ export type ActiveConversationTurn = {
   errorCode?: string;
 };
 
+type LocalSend = {id: number; conversationId: string; text: string; state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'; requestId?: string};
+
+const recoveringSendCodes = new Set([
+  'remote_client_closed', 'remote_request_timeout', 'remote_transport_closed',
+  'remote_transport_error', 'SOCKET_SEND_FAILED', 'SOCKET_UNAVAILABLE',
+]);
+
+function historyError(cause: unknown) {
+  return recoveringSendCodes.has(errorCode(cause)) || errorCode(cause) === 'remote_all_paired_endpoints_unreachable' || (cause instanceof Error && cause.message === '桌面未连接。')
+    ? '' : errorMessage(cause);
+}
+
 type SubscribeEvents = (
   listener: (desktopId: string, event: RemoteEventMessage) => void,
 ) => () => void;
@@ -56,12 +69,14 @@ type SubscribeEvents = (
 export function useConversationWorkspace({
   desktopId,
   desktopStatus,
+  connectionGeneration,
   request,
   requestTracked,
   subscribeEvents,
 }: {
   desktopId: string;
   desktopStatus: DesktopStatus;
+  connectionGeneration?: number;
   request: RemoteRequest;
   requestTracked: RemoteTrackedRequest;
   subscribeEvents: SubscribeEvents;
@@ -75,10 +90,12 @@ export function useConversationWorkspace({
   const snapshots = useMemo(() => createConversationSnapshots(16 * 1024 * 1024, 6, desktopId), [desktopId]);
   const appActive = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const [authoritativeRuntime, setAuthoritativeRuntime] = useState<Runtime | null>(null);
+  const verifiedRuntime = useRef<{runtime: Runtime; connectionGeneration?: number} | null>(null);
   useEffect(() => {
     business.reset();
+    verifiedRuntime.current = null;
     setAuthoritativeRuntime(null);
-  }, [business, desktopStatus]);
+  }, [business, connectionGeneration, desktopStatus]);
 
   const [catalog, setCatalog] = useState<ConversationSummary[]>(() => peekSettings<ConversationListResult>(request, desktopId, 'conversation.list', {limit: 100})?.conversations || []);
   useEffect(() => {
@@ -96,6 +113,8 @@ export function useConversationWorkspace({
   const [configured, setConfigured] = useState(true);
   const [selectedConversationId, setSelectedConversationId] = useState('');
   const [messages, setMessages] = useState<RemoteMessage[]>([]);
+  const [preview, setPreview] = useState<ConversationMessagesResult | undefined>();
+  const liveHistory = useRef(false);
 
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
@@ -117,6 +136,18 @@ export function useConversationWorkspace({
   const messagePageRef = useRef(messagePage);
   messagePageRef.current = messagePage;
 
+
+  const [localSends, setLocalSends] = useState<LocalSend[]>([]);
+  const localSendsRef = useRef<LocalSend[]>([]);
+  const nextLocalId = useRef(0);
+  const drainingLocalSend = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
+  const deferredOpen = useRef('');
+  const commitLocal = useCallback((update: (current: LocalSend[]) => LocalSend[]) => {
+    localSendsRef.current = update(localSendsRef.current);
+    setLocalSends(localSendsRef.current);
+  }, []);
 
   const [activeTurn, setActiveTurn] = useState<ActiveConversationTurn | null>(
     null,
@@ -215,8 +246,8 @@ export function useConversationWorkspace({
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {streamedRows.current.clear(); missingStreamRows.current.clear(); streamRevision.current++; lastStreamAt.current = 0; streamTerminalPending.current = false;}, [desktopId, desktopStatus, selectedConversationId]);
-  const scopeRef = useRef({ desktopId, desktopStatus, selectedConversationId });
-  scopeRef.current = { desktopId, desktopStatus, selectedConversationId };
+  const scopeRef = useRef({ desktopId, desktopStatus, connectionGeneration, selectedConversationId, request });
+  scopeRef.current = { desktopId, desktopStatus, connectionGeneration, selectedConversationId, request };
   const catalogEpoch = useRef(0);
   const messageEpoch = useRef(0);
 
@@ -254,6 +285,7 @@ export function useConversationWorkspace({
   const forgetMissingConversation = useCallback((conversationId: string) => {
 
     snapshots.remove(conversationId);
+    removeConversationPreview(request, desktopId, conversationId);
     missingConversationIds.current.add(conversationId);
     business.invalidate(conversationId);
     catalogEpoch.current += 1;
@@ -261,6 +293,7 @@ export function useConversationWorkspace({
     setCatalog(current => current.filter(item => item.conversationId !== conversationId));
     setOpenedSessions(current => current.filter(item => item.conversationId !== conversationId));
     setControlledConversationIds(current => current.filter(item => item !== conversationId));
+    commitLocal(current => current.map(item => item.conversationId === conversationId ? {...item, state: 'failed'} : item));
     commitQueue(current => current.filter(item => item.conversationId !== conversationId));
     commitTurn(current => current?.conversationId === conversationId ? null : current);
     if (scopeRef.current.selectedConversationId === conversationId) {
@@ -270,12 +303,12 @@ export function useConversationWorkspace({
       messagesRef.current = [];
       navigationVersion.current += 1; preserveEmptySelection.current = true;
 
-      setSelectedConversationId(''); setMessages([]); setMessagesLoading(false);
+      setSelectedConversationId(''); setPreview(undefined); setMessages([]); setMessagesLoading(false);
       setTasks([]); setConversationModel(''); setConversationAssistant({code: '', name: '', avatarUrl: ''});
       setPendingChoices({}); setAuthoritativeRuntime(null);
       setMessagePage({pageSize: 50, nextBeforeUiOrder: null, hasMore: false});
     }
-  }, [business, commitQueue, commitTurn, snapshots]);
+  }, [business, commitLocal, commitQueue, commitTurn, desktopId, request, snapshots]);
 
 
   const readCatalog = useCallback(async () => {
@@ -309,7 +342,7 @@ export function useConversationWorkspace({
         );
       });
     } catch (cause) {
-      if (isCurrent()) setError(errorMessage(cause));
+      if (isCurrent()) setError(historyError(cause));
     } finally {
       if (isCurrent()) setCatalogLoading(false);
     }
@@ -348,13 +381,16 @@ export function useConversationWorkspace({
       const initialStreamRevision = streamRevision.current;
       const isCurrent = () =>
         epoch === messageEpoch.current &&
-        scopeRef.current.desktopId === desktopId &&
+        scopeRef.current.desktopId === desktopId && scopeRef.current.request === request &&
+        scopeRef.current.connectionGeneration === connectionGeneration && scopeRef.current.desktopStatus === '在线' &&
         scopeRef.current.selectedConversationId === conversationId;
       setMessagesLoading(true);
       setError('');
       try {
         const publish = (result: ConversationMessagesResult) => {
           if (!isCurrent() || result.conversation.conversationId !== conversationId) return;
+          liveHistory.current = true;
+          setPreview(undefined);
           const incoming = result.messages.filter(message => !deletedUiMessageIdsRef.current.has(message.uiMessageId));
           const firstOrder = incoming[0]?.order;
           const older = result.page.hasMore && firstOrder !== undefined
@@ -370,6 +406,9 @@ export function useConversationWorkspace({
         const view = await business.read(conversationId, 50, options);
         const result = view?.page || await completeHistory(await readSized(size => api.listMessages(conversationId, {pageSize: size}), 50), params => request(desktopId, 'conversation.history.payload.get', params), options);
         if (!isCurrent()) return;
+        liveHistory.current = true;
+        setPreview(undefined);
+        verifiedRuntime.current = view ? {runtime: view.runtime, connectionGeneration} : null;
         setAuthoritativeRuntime(view?.runtime || null);
         const operationId = view?.runtime.execution.operationId;
         if (operationId && view?.runtime.control.canWrite && activeTurnRef.current?.requestId !== operationId) {
@@ -394,6 +433,7 @@ export function useConversationWorkspace({
         setMessages(nextMessages);
 
         snapshots.put({...result, messages: nextMessages});
+        storeConversationPreview(request, desktopId, {...result, messages: incoming});
         if ((requestedTurn?.terminal || streamTerminalPending.current) && initialStreamRevision === streamRevision.current) {streamedRows.current.clear(); missingStreamRows.current.clear(); streamTerminalPending.current = false;}
         setTasks(Array.isArray(result.tasks) ? result.tasks : []);
         setConversationModel(typeof result.conversation?.model === 'string' ? result.conversation.model : '');
@@ -426,15 +466,16 @@ export function useConversationWorkspace({
           // permission. The next successful snapshot restores writability.
           if (business.usesView()) {
             business.invalidate(conversationId);
+            verifiedRuntime.current = null;
             setAuthoritativeRuntime(current => current?.conversationId === conversationId ? {...current, execution: {...current.execution, state: 'recovering'}, control: {...current.control, canWrite: false}} : current);
           }
-          setError(errorMessage(cause));
+          setError(historyError(cause));
         }
       } finally {
         if (isCurrent()) setMessagesLoading(false);
       }
     },
-    [api, applyStreamRows, business, commitTurn, desktopId, desktopStatus, forgetMissingConversation, request, snapshots],
+    [api, applyStreamRows, business, commitTurn, connectionGeneration, desktopId, desktopStatus, forgetMissingConversation, request, snapshots],
   );
 
   const messageRefresh = useMemo(() => createConversationMessageRefresh(readMessages), [readMessages]);
@@ -452,8 +493,9 @@ export function useConversationWorkspace({
       } catch (cause) {if (active) {
         if (errorCode(cause) === 'remote_conversation_not_found') {forgetMissingConversation(selectedConversationId); setError('会话已不存在'); return;}
         business.invalidate(selectedConversationId);
+        verifiedRuntime.current = null;
         setAuthoritativeRuntime(current => current?.conversationId === selectedConversationId ? {...current, execution: {...current.execution, state: 'recovering'}, control: {...current.control, canWrite: false}} : current);
-        setError(errorMessage(cause));
+        setError(historyError(cause));
       }}
       finally {running = false;}
     };
@@ -554,6 +596,33 @@ export function useConversationWorkspace({
     api.release(conversationId).catch(() => undefined);
   }, [api]);
 
+  const openSelectedConversation = useCallback((conversationId: string) => {
+    const opening = scopeRef.current;
+    const stillSelected = () => mounted.current && scopeRef.current.request === request &&
+      scopeRef.current.desktopId === desktopId && scopeRef.current.connectionGeneration === opening.connectionGeneration &&
+      scopeRef.current.desktopStatus === '在线' && scopeRef.current.selectedConversationId === conversationId;
+    return api.openConversation(conversationId).then(result => {
+      if (!stillSelected() || missingConversationIds.current.has(conversationId)) return;
+      if (result.mobileControlled) setControlledConversationIds(current => [...new Set([...current, conversationId])]);
+      else setControlledConversationIds(current => current.filter(id => id !== conversationId));
+      refreshOpenedSessions().catch(() => undefined);
+    }).catch(cause => {
+      if (!stillSelected()) return;
+      if (errorCode(cause) === 'remote_conversation_not_found') forgetMissingConversation(conversationId);
+      setError(historyError(cause));
+    });
+  }, [api, desktopId, forgetMissingConversation, refreshOpenedSessions, request]);
+
+  useEffect(() => {
+    const id = deferredOpen.current;
+    if (!id || id !== selectedConversationId || desktopStatus !== '在线') return;
+    deferredOpen.current = '';
+    openSelectedConversation(id).then(() => {
+      if (mounted.current && scopeRef.current.selectedConversationId === id &&
+        scopeRef.current.connectionGeneration === connectionGeneration && scopeRef.current.desktopStatus === '在线') loadMessages(id).catch(() => undefined);
+    });
+  }, [connectionGeneration, desktopStatus, loadMessages, openSelectedConversation, selectedConversationId]);
+
   const selectConversation = useCallback((conversationId: string, openedTitle = '') => {
     // Re-selecting the current conversation must preserve its live view and draft.
     const reselecting = Boolean(conversationId && scopeRef.current.selectedConversationId === conversationId);
@@ -565,27 +634,16 @@ export function useConversationWorkspace({
     if (previousConversationId && previousConversationId !== conversationId) {
       releaseConversation(previousConversationId);
     }
-    if (desktopStatus === '在线') {
-      api.openConversation(conversationId)
-        .then(result => {
-          if (scopeRef.current.selectedConversationId !== conversationId) return;
-          if (missingConversationIds.current.has(conversationId)) return;
-          if (result.mobileControlled) setControlledConversationIds(current => [...new Set([...current, conversationId])]);
-          else setControlledConversationIds(current => current.filter(id => id !== conversationId));
-          refreshOpenedSessions().catch(() => undefined);
-        })
-        .catch(cause => {
-          if (scopeRef.current.desktopId !== desktopId) return;
-          if (errorCode(cause) === 'remote_conversation_not_found') forgetMissingConversation(conversationId);
-          if (scopeRef.current.selectedConversationId === conversationId || !scopeRef.current.selectedConversationId) setError(errorMessage(cause));
-        });
-    }
+    deferredOpen.current = desktopStatus === '在线' ? '' : conversationId;
+    if (conversationId && desktopStatus === '在线') openSelectedConversation(conversationId);
     if (reselecting) return;
     messageEpoch.current += 1;
     messageRefresh.cancel();
     deletedUiMessageIdsRef.current.clear();
     scopeRef.current.selectedConversationId = conversationId;
     const cached = snapshots.get(conversationId);
+    liveHistory.current = Boolean(cached);
+    setPreview(cached ? undefined : peekConversationPreview(request, desktopId, conversationId));
     messagesRef.current = cached?.messages || [];
     setMessages(messagesRef.current);
     setTasks(cached?.tasks || []);
@@ -595,7 +653,7 @@ export function useConversationWorkspace({
     setPendingChoices({});
     setMessagePage(cached?.page || {pageSize: 50, nextBeforeUiOrder: null, hasMore: false});
     setSelectedConversationId(conversationId);
-  }, [api, desktopId, desktopStatus, forgetMissingConversation, messageRefresh, refreshOpenedSessions, releaseConversation, snapshots]);
+  }, [desktopId, desktopStatus, messageRefresh, openSelectedConversation, releaseConversation, request, snapshots]);
 
   const createConversation = useCallback(
     async (promptCode: string, onCreated?: (conversationId: string) => void) => {
@@ -715,7 +773,8 @@ export function useConversationWorkspace({
           refreshOpenedSessions(),
         ]);
       } else {
-        setError(`无法恢复生成状态：${errorMessage(cause)}`);
+        const message = historyError(cause);
+        if (message) setError(`无法恢复生成状态：${message}`);
       }
     } finally { recoveryInFlight.current = false; }
   }, [api, business, applyRequestState, commitTurn, desktopId, desktopStatus, loadMessages, refreshOpenedSessions]);
@@ -799,8 +858,8 @@ export function useConversationWorkspace({
             truncated: state.truncated,
           });
         }
-      } catch {
-        setError('待发请求状态暂不可用；请重连后查询，不要重复发送。');
+      } catch (cause) {
+        if (historyError(cause)) setError('待发请求状态暂不可用，请稍后核对。');
       }
     }
   }, [api, desktopId, desktopStatus, commitQueue, commitTurn, loadMessages]);
@@ -971,7 +1030,7 @@ export function useConversationWorkspace({
 
       if (event.event === 'remote.operation.recovered' || event.event === 'remote.operation.recovery.failed') {
         const state = event.payload.state;
-        setError(event.event === 'remote.operation.recovery.failed' ? '部分原操作结果暂未确认；请重连查询，不要重复提交。' : state === 'interrupted' || state === 'unknown' ? 'Desktop 重启或原操作记录不可用，结果未知。已刷新历史，请检查后再决定；不会自动重发。' : state === 'failed' ? '原操作未完成，请刷新检查。' : '');
+        setError(event.event === 'remote.operation.recovery.failed' ? '部分原操作结果暂未确认，请勿重复提交。' : state === 'interrupted' || state === 'unknown' ? 'Desktop 重启或原操作记录不可用，结果未知。已刷新历史，请检查后再决定；不会自动重发。' : state === 'failed' ? '原操作未完成，请刷新检查。' : '');
         refreshCatalog().catch(() => undefined);
         refreshOpenedSessions().catch(() => undefined);
         if (scopeRef.current.selectedConversationId) loadMessages(scopeRef.current.selectedConversationId).catch(() => undefined);
@@ -980,7 +1039,10 @@ export function useConversationWorkspace({
         refreshCatalog().catch(() => undefined);
         refreshOpenedSessions().catch(() => undefined);
         const selected = scopeRef.current.selectedConversationId;
-        if (selected) loadMessages(selected).catch(() => undefined);
+        if (selected) {
+          verifiedRuntime.current = null;
+          loadMessages(selected).catch(() => undefined);
+        }
         recoverActiveTurn().catch(() => undefined);
       }
       handleStreamEvent(event as ConversationStreamEvent);
@@ -1001,11 +1063,14 @@ export function useConversationWorkspace({
 
     streamedRows.current.clear(); missingStreamRows.current.clear(); streamRevision.current++; lastStreamAt.current = 0;
     selectedOpenedTitleRef.current = '';
+    deferredOpen.current = '';
     missingConversationIds.current.clear();
     navigationVersion.current += 1; preserveEmptySelection.current = false;
 
 
     deletedUiMessageIdsRef.current.clear();
+    liveHistory.current = false;
+    setPreview(undefined);
     setMessages([]);
     setOpenedSessions([]);
 
@@ -1014,7 +1079,8 @@ export function useConversationWorkspace({
     setSelectedConversationId('');
     commitTurn(null);
     commitQueue([]);
-  }, [commitQueue, commitTurn, desktopId, request]);
+    commitLocal(() => []);
+  }, [commitLocal, commitQueue, commitTurn, desktopId, request]);
 
   useEffect(() => {
     if (desktopStatus === '在线') {
@@ -1022,6 +1088,15 @@ export function useConversationWorkspace({
       refreshOpenedSessions().catch(() => undefined);
     }
   }, [desktopStatus, refreshCatalog, refreshOpenedSessions]);
+
+  useEffect(() => {
+    if (!selectedConversationId || liveHistory.current) return;
+    let current = true;
+    readConversationPreview(request, desktopId, selectedConversationId).then(cached => {
+      if (current && cached && !liveHistory.current && scopeRef.current.selectedConversationId === selectedConversationId) setPreview(cached);
+    });
+    return () => {current = false;};
+  }, [desktopId, request, selectedConversationId]);
 
   useEffect(() => {
     if (selectedConversationId && desktopStatus === '在线') {
@@ -1051,6 +1126,7 @@ export function useConversationWorkspace({
         refreshOpenedSessions().catch(() => undefined);
         if (id) {
           business.invalidate(id);
+          verifiedRuntime.current = null;
           setAuthoritativeRuntime(null);
           loadMessages(id).catch(() => undefined);
         }
@@ -1069,11 +1145,12 @@ export function useConversationWorkspace({
   }, [authoritativeRuntime, business, controlledConversationIds, desktopStatus, selectedConversationId]);
 
 
-  const sendMessage = useCallback(
+  const dispatchMessage = useCallback(
     async (
       text: string,
       uploadIds: string[] = [],
       reaskUiMessageId?: string,
+      legacyControlVerified = false,
     ) => {
       const body = text;
       if (
@@ -1081,7 +1158,7 @@ export function useConversationWorkspace({
         (!reaskUiMessageId && !body.trim() && uploadIds.length === 0)
       )
         return;
-      assertControl(selectedConversationId);
+      if (!legacyControlVerified) assertControl(selectedConversationId);
       const shouldQueue = Boolean(
         !reaskUiMessageId && ((activeTurnRef.current && !activeTurnRef.current.terminal) || (authoritativeRuntime?.conversationId === selectedConversationId && authoritativeRuntime.execution.state !== 'idle')),
       );
@@ -1183,14 +1260,7 @@ export function useConversationWorkspace({
       } catch (cause) {
         if (settledSendReceipts.current.has(tracked.requestId)) return;
         const code = errorCode(cause);
-        const uncertain = [
-          'remote_client_closed',
-          'remote_request_timeout',
-          'remote_transport_closed',
-          'remote_transport_error',
-          'SOCKET_SEND_FAILED',
-          'SOCKET_UNAVAILABLE',
-        ].includes(code);
+        const uncertain = recoveringSendCodes.has(code);
         commitTurn(current =>
           current?.requestId === tracked.requestId && !current.terminal
             ? {
@@ -1203,11 +1273,7 @@ export function useConversationWorkspace({
               }
             : current,
         );
-        setError(
-          uncertain
-            ? '连接已中断，Desktop 执行状态待确认；重连后查询原请求，请勿重复发送。'
-            : errorMessage(cause),
-        );
+        if (!uncertain) setError(errorMessage(cause));
         if (!uncertain) {
           commitQueue(current =>
             current.filter(item => item.requestId !== tracked.requestId),
@@ -1222,6 +1288,7 @@ export function useConversationWorkspace({
           );
           throw cause;
         }
+        return tracked.requestId;
       } finally {
         awaitingSendReceipts.current.delete(tracked.requestId);
         settledSendReceipts.current.delete(tracked.requestId);
@@ -1239,6 +1306,99 @@ export function useConversationWorkspace({
       selectedConversationId,
     ],
   );
+
+  const sendMessage = useCallback(async (text: string, uploads?: string[], reaskId?: string) => {
+    await dispatchMessage(text, uploads, reaskId);
+  }, [dispatchMessage]);
+
+  const stageLocalSend = useCallback((text: string) => {
+    const id = scopeRef.current.selectedConversationId;
+    if (!id || !text.trim()) return false;
+    if (text.length > 100_000) throw new Error('该消息过长，连接恢复后可直接发送。');
+    if (localSendsRef.current.length >= 30) throw new Error('本机待发消息已满，请先移除或等待发送。');
+    const entry: LocalSend = {id: ++nextLocalId.current, conversationId: id, text, state: 'waiting'};
+    commitLocal(current => [...current, entry]);
+    return true;
+  }, [commitLocal]);
+
+  const removeLocalSend = useCallback((id: number) => {
+    commitLocal(current => current.filter(item => item.id !== id || item.state === 'sending' || item.state === 'checking'));
+  }, [commitLocal]);
+
+  const checkingId = localSends.find(item => item.state === 'checking' && item.conversationId === selectedConversationId)?.requestId;
+  useEffect(() => {
+    if (!checkingId || desktopStatus !== '在线') return;
+    let active = true;
+    let running = false;
+    const check = async () => {
+      if (!active || running || !appActive.current) return;
+      running = true;
+      try {
+        const state = await api.getRequest(checkingId);
+        if (!active || scopeRef.current.connectionGeneration !== connectionGeneration ||
+          scopeRef.current.desktopStatus !== '在线' || scopeRef.current.selectedConversationId !== selectedConversationId ||
+          state.requestId !== checkingId || state.conversationId !== selectedConversationId) return;
+        if (state.terminal && (state.event === 'assistant.failed' || state.event === 'conversation.operation.failed')) {
+          commitLocal(items => items.map(item => item.requestId === checkingId ? {...item, state: 'failed'} : item));
+        } else {
+          commitLocal(items => items.filter(item => item.requestId !== checkingId));
+        }
+      } catch (cause) {
+        if (active && errorCode(cause) === 'remote_request_not_found') {
+          commitLocal(items => items.map(item => item.requestId === checkingId ? {...item, state: 'unknown'} : item));
+        }
+      } finally {running = false;}
+    };
+    check();
+    const timer = setInterval(check, 2500);
+    return () => {active = false; clearInterval(timer);};
+  }, [api, checkingId, commitLocal, connectionGeneration, desktopStatus, selectedConversationId]);
+
+  useEffect(() => {
+    if (drainingLocalSend.current || desktopStatus !== '在线' || !appActive.current) return;
+    const head = localSendsRef.current.find(item => item.conversationId === selectedConversationId && item.state !== 'failed' && item.state !== 'unknown');
+    if (!head || head.state !== 'waiting') return;
+    if (activeTurn?.conversationId === selectedConversationId && !activeTurn.terminal && activeTurn.event === 'conversation.command.recovering') return;
+    const runtime = authoritativeRuntime?.conversationId === selectedConversationId ? authoritativeRuntime : null;
+    const negotiated = business.usesView();
+    if (negotiated && (!runtime?.control.canWrite || runtime.execution.state === 'recovering' ||
+      verifiedRuntime.current?.runtime !== runtime || verifiedRuntime.current?.connectionGeneration !== connectionGeneration)) return;
+    if (!negotiated && !controlledConversationIds.includes(selectedConversationId)) return;
+    const current = () => mounted.current && appActive.current && scopeRef.current.request === request && scopeRef.current.desktopId === desktopId &&
+      scopeRef.current.desktopStatus === '在线' && scopeRef.current.connectionGeneration === connectionGeneration &&
+      scopeRef.current.selectedConversationId === head.conversationId;
+    drainingLocalSend.current = true;
+    let dispatched = false;
+    const setState = (state: LocalSend['state']) => commitLocal(items => items.map(item => item.id === head.id ? {...item, state} : item));
+    (async () => {
+      if (!negotiated) {
+        // Legacy advisory window state alone is never permission to drain a message.
+        const opened = await api.listOpenedSessions();
+        if (!current() || business.usesView()) return;
+        if (!opened.sessions?.some(item => item.conversationId === head.conversationId && item.controlledByThisDevice)) {
+          drainingLocalSend.current = false;
+          setControlledConversationIds(ids => ids.filter(id => id !== head.conversationId));
+          return;
+        }
+      }
+      if (!current() || !localSendsRef.current.some(item => item.id === head.id && item.state === 'waiting')) return;
+      setState('sending');
+      dispatched = true;
+      // Once handed to requestTracked, this entry never goes back to local
+      // waiting; the existing original-request recovery handles uncertain ACKs.
+      const unconfirmedId = await dispatchMessage(head.text, [], undefined, !negotiated);
+      drainingLocalSend.current = false;
+      if (mounted.current) commitLocal(items => unconfirmedId
+        ? items.map(item => item.id === head.id ? {...item, requestId: unconfirmedId, state: 'checking'} : item)
+        : items.filter(item => item.id !== head.id));
+    })().catch(cause => {
+      drainingLocalSend.current = false;
+      if (!mounted.current) return;
+      if (dispatched || current() && !recoveringSendCodes.has(errorCode(cause))) setState('failed');
+      if (current() && !recoveringSendCodes.has(errorCode(cause))) setError(errorMessage(cause));
+    }).finally(() => {if (!dispatched) drainingLocalSend.current = false;});
+  }, [activeTurn, api, authoritativeRuntime, business, commitLocal, connectionGeneration, controlledConversationIds,
+    desktopId, desktopStatus, dispatchMessage, localSends, request, selectedConversationId]);
 
   const retryLastVisibleMessage = useCallback(
     async (uiMessageId: string, role: 'user' | 'assistant') => {
@@ -1377,6 +1537,8 @@ export function useConversationWorkspace({
     deletedUiMessageIdsRef.current.add(uiMessageId);
 
     snapshots.remove(scopeRef.current.selectedConversationId);
+    removeConversationPreview(request, desktopId, scopeRef.current.selectedConversationId);
+    setPreview(undefined);
     // Invalidate any pre-deletion history response. Hide only the exact UI ID,
     // never infer aliases from text or a shared canonical messageId.
     messageEpoch.current += 1;
@@ -1385,7 +1547,7 @@ export function useConversationWorkspace({
     messagesRef.current = remaining;
     setMessages(remaining);
     commitTurn(current => current?.terminal ? {...current, historyLoaded: true} : current);
-  }, [commitTurn, snapshots]);
+  }, [commitTurn, desktopId, request, snapshots]);
 
 
   const refreshMessages = useCallback(async () => {
@@ -1402,6 +1564,9 @@ export function useConversationWorkspace({
     listAssistants: api.listAssistants,
     createConversation,
     queuedSends,
+    localSends,
+    stageLocalSend,
+    removeLocalSend,
     removeQueuedSend,
     creatingConversation,
     operationNotice,
@@ -1428,7 +1593,9 @@ export function useConversationWorkspace({
             window: null,
           }
         : null),
-    messages,
+    messages: preview?.conversation.conversationId === selectedConversationId ? preview.messages : messages,
+    showingPreview: preview?.conversation.conversationId === selectedConversationId,
+    previewTitle: preview?.conversation.conversationId === selectedConversationId ? preview?.conversation.title : '',
     messagePage,
     messagesLoading,
     activeTurn,
