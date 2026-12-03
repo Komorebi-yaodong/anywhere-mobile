@@ -127,9 +127,8 @@ Set-Location android
 
 工作流：**Actions → Build Android Packages**，当前只构建 `arm64-v8a`，不构建或发布 iOS。
 
-- **推送到 `main`**：只运行类型检查、lint、测试，不上传安装包、不使用正式签名 Secrets，也不创建 Release。
-- **手动 Run workflow，选择 `main`（默认不勾选发布）**：用现有正式签名构建并核验 `com.anywheremobile`，从本次运行的 **Artifacts** 下载 APK 与 SHA-256 文件；不打标签、不创建 Release，同版本可重复构建以验收。
-- **手动运行并勾选 `publish_release`**：用同一包名和正式签名构建，额外检查版本与标签，通过后创建 `v版本号` Release，上传 APK、SHA-256 和自动生成的说明。不需要事先创建标签。
+- **推送到 `main`**：类型检查、lint 和测试通过后，使用现有正式签名构建并核验 `com.anywheremobile`。从该次运行的 **Artifacts** 下载 APK 和 SHA-256 文件（保留 14 天）；不打标签、不创建 Release，同版本可重复构建验收。
+- **手动 Run workflow，选择 `main`**：检查发布版本与标签，用同一包名和正式签名构建，通过后创建 `v版本号` Release，附 APK、SHA-256 和自动生成的说明。不需要勾选发布或事先创建标签；如果只想拿 APK，使用推送触发的 Artifacts。
 
 首次运行前，在 **Settings → Secrets and variables → Actions → Repository secrets** 配置：
 
@@ -140,7 +139,7 @@ Set-Location android
 | `ANDROID_KEY_ALIAS` | 密钥别名 |
 | `ANDROID_KEY_PASSWORD` | 该别名的私钥密码；PKCS12 通常与密钥库密码一致 |
 
-正式密钥不得使用默认 `androiddebugkey`。缺少或错误的 Secrets 会阻止正式发布，不会退回调试签名。密钥只恢复到 runner 临时目录，任务结束清理；不要将它、密码或 Base64 写进源码、日志、Issue 或聊天。下载自 Artifacts 或 Releases 的 APK 都应沿用现有正式签名，不要重新生成签名密钥；Android 还要求 `versionCode` 不低于已安装版本，才能直接覆盖安装并保留配对与设置。
+正式密钥不得使用默认 `androiddebugkey`。缺少或错误的 Secrets 会使签名构建失败，不会退回调试签名。密钥只恢复到 runner 临时目录，任务结束清理；不要将它、密码或 Base64 写进源码、日志、Issue 或聊天。下载自 Artifacts 或 Releases 的 APK 都应沿用现有正式签名，不要重新生成签名密钥；Android 还要求 `versionCode` 不低于已安装版本，才能直接覆盖安装并保留配对与设置。
 
 版本以 `package.json` 为唯一来源：首个正式版 `version: 1.1.0`、`androidVersionCode: 35`。后续发布同时递增版本号和整数 `androidVersionCode`，例如 `1.1.1 / 36`；Android Gradle 自动读取这两个值。已存在的 Release 不会被覆盖，同名标签指向其他提交时也会失败。若上传中断留下草稿，确认内容后在 GitHub 手动处理草稿再重跑，工作流不会自动删除旧版本。
 

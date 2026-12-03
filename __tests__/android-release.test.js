@@ -95,16 +95,15 @@ it('accepts lightweight or annotated tags only when they resolve to this exact c
   await expect(assertPublishTarget({...target, request})).rejects.toThrow(/different commit/);
 });
 
-it('push only checks; manual main builds signed APKs and publication requires explicit opt-in', () => {
-  expect(workflow.on.push.branches).toEqual(['main']);
-  expect(workflow.on.workflow_dispatch.inputs.publish_release).toMatchObject({type: 'boolean', default: false});
+it('main pushes package signed APKs without publishing; manual main runs build and publish', () => {
+  expect(workflow.on).toEqual({push: {branches: ['main']}, workflow_dispatch: null});
   expect(workflow.permissions).toEqual({contents: 'read'});
   const manualMain = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
-  expect(workflow.jobs.android.if).toBe(manualMain);
-  expect(workflow.jobs.publish.if).toBe(`${manualMain} && inputs.publish_release`);
+  expect(workflow.jobs.android.if).toBe("github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')");
+  expect(workflow.jobs.publish.if).toBe(manualMain);
   expect(workflow.jobs.android).not.toHaveProperty('permissions');
   expect(workflow.jobs.publish.permissions).toEqual({contents: 'write'});
-  expect(workflow.jobs.checks.steps.find(step => step.name === 'Check manual release target').if).toBe("github.event_name == 'workflow_dispatch' && inputs.publish_release");
+  expect(workflow.jobs.checks.steps.find(step => step.name === 'Check manual release target').if).toBe(manualMain);
   expect(workflow.jobs.checks.steps.find(step => step.name === 'Check manual build branch').run).toContain("'refs/heads/main'");
   expect(JSON.stringify(workflow.jobs.checks)).not.toContain('${{ secrets.');
   expect(workflow.jobs.android.needs).toBe('checks'); expect(workflow.jobs.publish.needs).toBe('android');

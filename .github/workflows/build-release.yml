@@ -4,12 +4,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: 'Publish a GitHub Release (unchecked: signed APK in Artifacts only)'
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
@@ -44,7 +38,7 @@ jobs:
             exit 1
           fi
       - name: Check manual release target
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         run: node scripts/android-release.cjs preflight
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,7 +49,7 @@ jobs:
       - run: pnpm test --runInBand
 
   android:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -131,7 +125,7 @@ jobs:
         run: rm -f -- "$RUNNER_TEMP/anywhere-mobile-release.p12"
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: android
     runs-on: ubuntu-24.04
     timeout-minutes: 10
