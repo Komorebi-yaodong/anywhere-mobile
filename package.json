@@ -1,7 +1,7 @@
 {
   "name": "AnywhereMobile",
-  "version": "1.6.0",
-  "androidVersionCode": 37,
+  "version": "1.6.1",
+  "androidVersionCode": 38,
   "packageManager": "pnpm@10.28.0",
   "private": true,
   "scripts": {

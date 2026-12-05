@@ -159,23 +159,6 @@ pnpm ios
 
 将应用安装到自己的设备可使用 Xcode 的开发签名。若要通过 TestFlight 或 App Store 向测试成员分发，需要 Apple Developer Program、有效签名与相应审核流程。
 
-## 测试
-
-项目使用 Jest 覆盖加密会话、连接恢复、配对、会话状态、管理界面和 Android 品牌资源等关键边界：
-
-```bash
-pnpm test --runInBand
-```
-
-在进行真实设备测试前，请使用专用测试会话、测试服务商与无敏感内容附件。不要将真实聊天、凭据或个人文件用于自动化测试。
-
-## 当前限制
-
-- Mobile 依赖已开启并运行的 Anywhere Desktop，不能作为独立 AI 后端使用；
-- iOS 原生构建与面向测试组的签名分发需要 macOS / Xcode；
-- 单个加密响应帧受大小上限保护。若提示 Desktop 返回数据过大，连接会保持，但该请求的数据暂未完整加载；分页与受限分块传输正在完善；
-- 请在公开发布前确认项目许可证、隐私政策和适用的分发条款。
-
 ## 项目结构
 
 ```text
@@ -208,6 +191,6 @@ Anywhere_mobile/
 - [Anywhere Desktop](https://github.com/Komorebi-yaodong/anywheredesktop)
 - [Anywhere 文档](https://github.com/Komorebi-yaodong/anywhere_doc)
 
----
+## 链接
 
-**Anywhere Mobile** 让你的 Anywhere Desktop 工作空间在移动设备上保持可访问、可控且可追溯。
+- [**Linux Do** **真诚、友善、团结、专业**，共建你我引以为荣之社区。](https://linux.do)
