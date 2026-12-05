@@ -16,6 +16,7 @@ import {createEndpointHealth} from '../remote/endpointHealth';
 import {describeConnectionFailure, reconnectDelayMs, stableConnectionMs} from '../remote/connectionDiagnostics';
 import {pairDesktop} from '../remote/pairingClient';
 import {clearConversationPreviews, registerConversationPreviews} from '../services/conversationPreviewCache';
+import {forgetConversationMediaDesktop, registerConversationMediaDesktop} from '../services/conversationMediaCache';
 import {isAvatarCacheValid} from '../services/avatarResourceCache';
 import {
   loadDesktopCredential,
@@ -386,6 +387,7 @@ export function useDesktops() {
         for (const desktop of fresh) {
           registerSettingsDesktop(desktop, request).catch(() => undefined);
           registerConversationPreviews(desktop, request);
+          registerConversationMediaDesktop(desktop, request);
         }
         const runtime = fresh.map(desktop => ({
           ...desktop,
@@ -471,6 +473,7 @@ export function useDesktops() {
         throw error;
       }
       registerConversationPreviews(namedDesktop, request);
+      registerConversationMediaDesktop(namedDesktop, request, false);
       connect(namedDesktop).catch(() => undefined);
       return namedDesktop;
     },
@@ -509,6 +512,7 @@ export function useDesktops() {
     async (desktop: PairedDesktop) => {
       clearReconnect(desktop.id);
       retryCount.current.delete(desktop.id);
+      forgetConversationMediaDesktop(desktop.id, request);
 
       lastFailures.current.delete(desktop.id);
       connectGenerations.current.set(desktop.id, (connectGenerations.current.get(desktop.id) || 0) + 1);
