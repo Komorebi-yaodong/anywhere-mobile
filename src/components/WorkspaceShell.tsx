@@ -732,7 +732,8 @@ export function WorkspaceShell({
   const localSends = (workspace.localSends || []).filter(item => item.conversationId === workspace.selectedConversationId);
   const hasLocalPending = localSends.some(item => item.state !== 'failed' && item.state !== 'unknown');
   const canWriteDirectly = connected && controlledByMobile && !workspace.showingPreview;
-  const mayCompose = Boolean(workspace.selectedConversationId) && (!connected || canWriteDirectly || controlOwner === 'unknown' || controlOwner === 'this_device');
+  const mayCompose = Boolean(workspace.selectedConversationId) && (workspace.openingDraft || canWriteDirectly ||
+    controlOwner === 'unknown' || controlOwner === 'this_device' || (!connected && controlOwner === 'none'));
   const selectedOpenedSession = workspace.openedSessions.find(item => item.conversationId === workspace.selectedConversationId);
   const selectedTurn = workspace.activeTurn?.conversationId === workspace.selectedConversationId ? workspace.activeTurn : null;
   const executionBusy = workspace.authoritativeRuntime
@@ -937,7 +938,7 @@ export function WorkspaceShell({
   const send = async () => {
     const text = draft.trim();
     const id = workspace.selectedConversationId;
-    if (!id || (!text && !attachments.uploads.length) || !mayCompose) return;
+    if (!id || (!text && !attachments.uploads.length) || !mayCompose || workspace.openingDraft) return;
     if (!canWriteDirectly || hasLocalPending) {
       if (!text || attachments.uploads.length) return;
       try {
@@ -959,8 +960,7 @@ export function WorkspaceShell({
 
   const takeoverSelectedConversation = async () => {
     if (!workspace.selectedConversationId || !connected) return;
-    // Cached progress may outlive a Desktop request/window. The Desktop writer
-    // remains responsible for rejecting takeover while real work is running.
+    // Control transfer does not stop or restart an active Desktop request.
     try {
       await workspace.takeoverConversation(workspace.selectedConversationId);
       setConfigExecutionBusy(false);
@@ -1063,6 +1063,7 @@ export function WorkspaceShell({
     workspace.selectConversation(
       item.conversationId,
       item.title || '未命名会话',
+      'opened',
     );
     setMode('chat');
     setDrawerOpen(false);
@@ -1313,7 +1314,7 @@ export function WorkspaceShell({
           }}
           writable={canWriteDirectly}
           mayCompose={mayCompose}
-          canSubmit={mayCompose && (!attachments.uploads.length || (canWriteDirectly && !hasLocalPending))}
+          canSubmit={mayCompose && !workspace.openingDraft && (!attachments.uploads.length || (canWriteDirectly && !hasLocalPending))}
           controlOwner={controlOwner}
           connected={connected}
           localSends={localSends}
@@ -1601,19 +1602,18 @@ function OpenedSessionList({sessions, onOpen, onClose, onHandoff, onTakeover}: {
             </Text>
           </Pressable>
           {item.controlledByThisDevice ? (
-            <View style={[styles.openedSessionControl, item.busy && styles.disabled]}>
+            <View style={styles.openedSessionControl}>
               <Pressable
                 accessibilityLabel="关闭会话"
                 disabled={item.busy}
                 onPress={() => onClose(item)}
-                style={({pressed}) => [styles.openedSessionSegment, pressed && {backgroundColor: C.primarySoft}]}
+                style={({pressed}) => [styles.openedSessionSegment, item.busy && styles.disabled, pressed && {backgroundColor: C.primarySoft}]}
               >
                 <Text style={styles.openedSessionCloseText}>关闭</Text>
               </Pressable>
               <View style={styles.openedSessionDivider} />
               <Pressable
                 accessibilityLabel="交还 Desktop"
-                disabled={item.busy}
                 onPress={() => onHandoff(item)}
                 style={({pressed}) => [styles.openedSessionSegment, pressed && {backgroundColor: C.primarySoft}]}
               >
@@ -1623,9 +1623,8 @@ function OpenedSessionList({sessions, onOpen, onClose, onHandoff, onTakeover}: {
           ) : item.mobileControlled ? null : (
             <Pressable
               accessibilityLabel="接管"
-              disabled={item.busy}
               onPress={() => onTakeover(item)}
-              style={[styles.openedSessionTakeover, item.busy && styles.disabled]}
+              style={styles.openedSessionTakeover}
             >
               <Text style={styles.openedSessionSegmentText}>接管</Text>
             </Pressable>

@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
-import {Alert, AppState, ScrollView, Text, Vibration} from 'react-native';
+import {Alert, AppState, ScrollView, Text, TextInput, Vibration} from 'react-native';
 import {WorkspaceShell} from '../src/components/WorkspaceShell';
 import {ConversationMessageList} from '../src/components/ConversationMessageList';
 import {ConversationMenu} from '../src/components/ConversationMenu';
@@ -22,9 +22,9 @@ function button(root: TestRenderer.ReactTestRenderer, label: string) {
   if (!node) throw new Error(`Missing button: ${label}`);
   return node;
 }
-function fixture(opened: boolean) {
+function fixture(opened: boolean, {busy = false, initiallyMobile = true}: {busy?: boolean; initiallyMobile?: boolean} = {}) {
   const admitted = deferred(), completed = deferred();
-  let created = false, moved = false, mobileControlled = true;
+  let created = false, moved = false, mobileControlled = initiallyMobile;
   let pendingQueries = 0;
   const queryRouter = createBusinessRouter(async method => {
     if (method === 'remote.contract.negotiate') return {selected: {major: 1, minor: 1}, capabilities: ['command.durable.v1'], serverEpoch: 'integration', limits: {eventRetention: 512, operationRetentionMs: 1800000}};
@@ -39,7 +39,7 @@ function fixture(opened: boolean) {
   queryRouter.welcome(['remote.contract.negotiate']);
 
   const summary = (id: string) => ({conversationId: id, title: id === A ? 'Old chat' : 'New chat', readable: true, project: moved && id === A ? {projectId: 'target-project', name: 'Target'} : null});
-  const session = {conversationId: A, title: 'Old chat', windowId: 'window-integration-old', hidden: true, controlledByThisDevice: true, mobileControlled: true, busy: false};
+  const session = {conversationId: A, title: 'Old chat', windowId: 'window-integration-old', hidden: true, controlledByThisDevice: true, mobileControlled: true, busy};
   const rpc = jest.fn(async (_id: string, method: string, params?: Record<string, unknown>): Promise<unknown> => {
     if (method === 'workspace.bootstrap.get') return {ok: true, configured: true, profile: {displayName: 'Synthetic'}, projects: [{projectId: 'target-project', name: 'Target'}], assistants: []};
     if (method === 'conversation.assistants.list') return {assistants: [{code: 'Code', name: 'Create Synthetic', icon: ''}]};
@@ -47,9 +47,9 @@ function fixture(opened: boolean) {
     if (method === 'conversation.list') return {configured: true, conversations: created ? [summary(C), summary(A)] : [summary(A)], page: {hasMore: false, nextCursor: null, limit: 100}};
     if (method === 'conversation.opened.list') return {sessions: opened ? [{...session, controlledByThisDevice: mobileControlled, mobileControlled}] : []};
     if (method === 'conversation.messages.list') return {conversation: {conversationId: params?.conversationId}, messages: params?.conversationId === A ? [{uiMessageId: 'old-message', role: 'user', order: 1, payload: {content: 'OLD CONTENT MUST NOT BE NEW CHAT'}}] : [], page: {hasMore: false, nextBeforeUiOrder: null, pageSize: 50}};
-    if (method === 'conversation.open') return {mobileControlled};
-    if (method === 'conversation.handoff') {mobileControlled = false; return {ok: true};}
-    if (method === 'conversation.takeover') {mobileControlled = true; return {ok: true};}
+    if (method === 'conversation.open') return {ok: true, conversationId: params?.conversationId, mobileControlled, observingDesktop: !mobileControlled};
+    if (method === 'conversation.handoff') {mobileControlled = false; return {ok: true, conversationId: params?.conversationId, mobileControlled};}
+    if (method === 'conversation.takeover') {mobileControlled = true; return {ok: true, conversationId: params?.conversationId, mobileControlled};}
     if (method === 'remote.status.get') return {capabilities: ['conversation.project.set', 'conversation.delete']};
     if (method === 'conversation.request.get') return params?.requestId === 'create-integration-command' ? queryRouter.route(method, params!, 20000, 'poll-create-fixture', Date.now()) : {terminal: true, event: 'conversation.operation.completed', result: {}};
     return {};
@@ -71,6 +71,14 @@ afterEach(() => jest.restoreAllMocks());
 
 it.each([false, true])('never renders old chat on accepted create with opened=%s, then navigates only to real ID', async opened => {
   const f = fixture(opened);let root!: TestRenderer.ReactTestRenderer;
+  const base = f.rpc.getMockImplementation()!;
+  const openNew = deferred(), viewNew = deferred();
+  const negotiated = negotiatedViews(base);
+  f.rpc.mockImplementation((id, method, params) => {
+    if (params?.conversationId === C && method === 'conversation.open') return openNew.promise;
+    if (params?.conversationId === C && method === 'conversation.view.get') return viewNew.promise;
+    return negotiated(id, method, params);
+  });
   await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
   if (opened) await act(async () => {root.root.findAll(node => node.props.accessibilityRole === 'tab' && node.props.accessibilityLabel === '新的聊天' && typeof node.props.onPress === 'function')[0].props.onPress();});
   await act(async () => {button(root, 'Create Synthetic').props.onPress();});
@@ -80,12 +88,21 @@ it.each([false, true])('never renders old chat on accepted create with opened=%s
   expect(root.root.findAllByType(ConversationMessageList)).toHaveLength(0);
   await act(async () => {f.complete(); await new Promise<void>(resolve => setTimeout(resolve, 450));});
   const list = root.root.findByType(ConversationMessageList);
+  expect(composer(root)?.props.editable).toBe(true);
+  await act(async () => composer(root)?.props.onChangeText('draft before new history'));
+  expect(action(root, '发送').props.disabled).toBe(true);
+  expect(f.tracked.mock.calls.some(call => call[1] === 'conversation.send')).toBe(false);
   expect(list.props.messages).toEqual([]);
   expect(f.rpc.mock.calls.filter(call => call[1] === 'conversation.request.get')).toHaveLength(2);
   expect(JSON.stringify(root.toJSON())).not.toContain('Desktop 执行状态尚待确认');
 
   expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.open' && call[2]?.conversationId === C)).toBe(true);
   expect(f.tracked.mock.calls.filter(call => call[1] === 'conversation.create')).toHaveLength(1);
+  await act(async () => openNew.resolve({ok:true, conversationId:C, mobileControlled:true}));
+  expect(composer(root)?.props.value).toBe('draft before new history');
+  await act(async () => viewNew.resolve(syntheticView(C, 'this_device')));
+  expect(composer(root)?.props.value).toBe('draft before new history');
+  expect(action(root, '发送').props.disabled).toBe(false);
   await act(async () => root.unmount());
 });
 
@@ -168,4 +185,102 @@ it('shows navigator only on manual scrolling and confirms title-bar handoff befo
     expect(alert.mock.lastCall?.[0]).toBe('接管会话？');
     expect(vibrate).toHaveBeenCalledTimes(1);
   } finally {if (root) await act(async () => root.unmount()); jest.useRealTimers();}
+});
+
+const B = 'conversation-integration-switch-002';
+const frozenView = require('../packages/remote-contract/fixtures/v1.0-view.json');
+function syntheticView(id: string, owner: 'desktop' | 'this_device' | 'other_device' | 'none' | 'unknown') {
+  return {...frozenView, page: {...frozenView.page, conversation: {...frozenView.page.conversation, conversationId: id}, messages: []},
+    runtime: {...frozenView.runtime, conversationId: id, control: {owner, canWrite: owner === 'this_device', epoch: `test-${owner}`}}};
+}
+function negotiatedViews(base: (id: string, method: string, params?: Record<string, unknown>) => Promise<unknown>) {
+  return (id: string, method: string, params?: Record<string, unknown>) => {
+    if (method === 'remote.status.get') return Promise.resolve({capabilities: ['remote.contract.negotiate']});
+    if (method === 'remote.contract.negotiate') return Promise.resolve({selected: {major: 1, minor: 0},
+      capabilities: ['conversation.view.v1','conversation.runtime.v1','conversation.invalidation.v1'], serverEpoch: frozenView.serverEpoch,
+      limits: {eventRetention: 512, operationRetentionMs: 1800000}});
+    if (method === 'conversation.view.get') return Promise.resolve(syntheticView(String(params?.conversationId), 'desktop'));
+    return base(id, method, params);
+  };
+}
+function composer(root: TestRenderer.ReactTestRenderer) {
+  return root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天');
+}
+function action(root: TestRenderer.ReactTestRenderer, label: string) {
+  const node = root.root.findAll(item => item.props.accessibilityLabel === label && typeof item.props.onPress === 'function')[0];
+  if (!node) throw new Error(`Missing action: ${label}`);
+  return node;
+}
+
+it.each(['desktop','none'] as const)('can draft immediately while a saved session opens, even if history first reports %s', async intermediate => {
+  const f = fixture(false);
+  const open = deferred(), currentView = deferred();
+  const negotiated = negotiatedViews(f.rpc.getMockImplementation()!);
+  let opening = false, confirmed = false;
+  f.rpc.mockImplementation((id, method, params) => {
+    if (method === 'conversation.open') {opening = true; return open.promise;}
+    if (method === 'conversation.view.get') return confirmed ? currentView.promise : Promise.resolve(syntheticView(A, opening ? intermediate : 'none'));
+    return negotiated(id, method, params);
+  });
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    await act(async () => selectFixtureChat(root));
+    expect(composer(root)?.props.editable).toBe(true);
+    await act(async () => f.windowsChanged());
+    expect(composer(root)?.props.editable).toBe(true);
+    await act(async () => composer(root)?.props.onChangeText('saved draft during open'));
+    expect(action(root, '发送').props.disabled).toBe(true);
+    await act(async () => action(root, '发送').props.onPress());
+    expect(f.tracked.mock.calls.some(call => call[1] === 'conversation.send')).toBe(false);
+    await act(async () => {confirmed = true; open.resolve({ok:true, conversationId:A, mobileControlled:true});});
+    expect(composer(root)?.props.value).toBe('saved draft during open');
+    await act(async () => currentView.resolve(syntheticView(A, 'this_device')));
+    expect(composer(root)?.props.value).toBe('saved draft during open');
+    expect(action(root, '发送').props.disabled).toBe(false);
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
+it('keeps a confirmed observer hidden across navigation with missing and late control snapshots', async () => {
+  const f = fixture(false, {initiallyMobile:false});
+  const negotiated = negotiatedViews(f.rpc.getMockImplementation()!);
+  const nextOpen = deferred(), nextView = deferred();
+  let reentering = false;
+  f.rpc.mockImplementation((id, method, params) => {
+    if (reentering && method === 'conversation.open' && params?.conversationId === A) return nextOpen.promise;
+    if (reentering && method === 'conversation.view.get' && params?.conversationId === A) return nextView.promise;
+    return negotiated(id, method, params);
+  });
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    await act(async () => selectFixtureChat(root));
+    expect(composer(root)).toBeUndefined();
+    const pick = (id: string) => root.root.findAll(node => typeof node.props.onConversationMenu === 'function')[0].props.onSelectConversation(id);
+    await act(async () => pick(B));
+    await act(async () => {reentering = true; pick(A);});
+    expect(composer(root)).toBeUndefined();
+    await act(async () => nextView.resolve(syntheticView(A, 'unknown')));
+    expect(composer(root)).toBeUndefined();
+    await act(async () => nextOpen.resolve({ok:true, conversationId:A, mobileControlled:false, observingDesktop:true}));
+    expect(composer(root)).toBeUndefined();
+    expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.takeover')).toBe(false);
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
+it('lets a busy Desktop session be taken over and handed back from the list without cancelling it', async () => {
+  const f = fixture(true, {busy:true, initiallyMobile:false});
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    expect(action(root, '接管').props.disabled).not.toBe(true);
+    await act(async () => action(root, '接管').props.onPress());
+    expect(action(root, '关闭会话').props.disabled).toBe(true);
+    expect(action(root, '交还 Desktop').props.disabled).not.toBe(true);
+    await act(async () => action(root, '交还 Desktop').props.onPress());
+    expect(action(root, '接管').props.disabled).not.toBe(true);
+    expect(f.rpc.mock.calls.filter(call => ['conversation.takeover','conversation.handoff'].includes(call[1])).map(call => call[1]))
+      .toEqual(['conversation.takeover','conversation.handoff']);
+    expect([...f.rpc.mock.calls, ...f.tracked.mock.calls].some(call => ['conversation.cancel','conversation.send','conversation.close'].includes(call[1]))).toBe(false);
+  } finally {if (root) await act(async () => root.unmount());}
 });

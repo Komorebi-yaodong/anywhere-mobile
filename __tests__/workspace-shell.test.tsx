@@ -1005,6 +1005,7 @@ test('opens an opened Desktop session without automatically taking it over', asy
   expect(mockSelectConversation).toHaveBeenCalledWith(
     'conversation-opened-shell-fixture-0001',
     'Opened Fixture',
+    'opened',
   );
   expect(mockTakeoverConversation).not.toHaveBeenCalled();
   await act(async () => root.unmount());
