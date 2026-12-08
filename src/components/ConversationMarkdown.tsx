@@ -1,12 +1,12 @@
 import {useThemedStyles, useTheme} from './theme';
 import {ActivityIndicator} from './ThemedNative';
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Alert,
   Animated,
   Image,
   Modal,
-  PanResponder,
+  type GestureResponderEvent,
   Pressable,
   StyleSheet,
   Text,
@@ -94,141 +94,159 @@ async function exportImageToPictures(uri: string, mimeType: string): Promise<voi
   }
 }
 
-const minPreviewScale = 1;
 const maxPreviewScale = 4;
+const doubleTapMs = 280;
+const tapSlop = 8;
 
 type Point = {x: number; y: number};
+type Size = {width: number; height: number};
+type Transform = {scale: number; offset: Point};
+type Contact = {key: string; center: Point; distance: number};
+const fitTransform: Transform = {scale: 1, offset: {x: 0, y: 0}};
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
+function readContact(event: GestureResponderEvent): Contact | null {
+  // The canvas is the touch target; the transformed image never receives touches.
+  const touches = event.nativeEvent.touches;
+  if (!touches.length) return null;
+  const [first, second] = touches;
+  const one = {x: first.locationX, y: first.locationY};
+  if (!second) return {key: String(first.identifier), center: one, distance: 0};
+  const two = {x: second.locationX, y: second.locationY};
+  return {
+    key: [first.identifier, second.identifier].sort().join(':'),
+    center: {x: (one.x + two.x) / 2, y: (one.y + two.y) / 2},
+    distance: Math.hypot(two.x - one.x, two.y - one.y),
+  };
 }
 
-function touchPoint(touch?: {pageX: number; pageY: number}): Point {
-  return {x: Number(touch?.pageX) || 0, y: Number(touch?.pageY) || 0};
-}
+function ImageGestureCanvas({uri, onError, close}: {uri: string; onError: () => void; close: () => void}) {
+  const styles = useThemedStyles(baseStyles);
+  const [animated] = useState(() => ({scale: new Animated.Value(1), offset: new Animated.ValueXY()}));
+  const transform = useRef(fitTransform);
+  const viewport = useRef<Size>({width: 0, height: 0});
+  const image = useRef<Size>({width: 0, height: 0});
+  const anchor = useRef<{contact: Contact; transform: Transform} | null>(null);
+  const tap = useRef<{point: Point; started: number; moved: boolean} | null>(null);
+  const previousTap = useRef<{point: Point; ended: number} | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-function touchDistance(touches: ReadonlyArray<{pageX: number; pageY: number}>): number {
-  if (touches.length < 2) return 0;
-  const first = touchPoint(touches[0]);
-  const second = touchPoint(touches[1]);
-  return Math.hypot(second.x - first.x, second.y - first.y);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  const apply = (next: Transform) => {
+    const {width, height} = viewport.current;
+    const imageSize = image.current;
+    const fit = imageSize.width > 0 && imageSize.height > 0
+      ? Math.min(width / imageSize.width, height / imageSize.height) : 0;
+    const maxX = Math.max(0, ((fit ? imageSize.width * fit : width) * next.scale - width) / 2);
+    const maxY = Math.max(0, ((fit ? imageSize.height * fit : height) * next.scale - height) / 2);
+    const offset = {
+      x: maxX ? clamp(next.offset.x, -maxX, maxX) : 0,
+      y: maxY ? clamp(next.offset.y, -maxY, maxY) : 0,
+    };
+    transform.current = {scale: next.scale, offset};
+    animated.scale.setValue(next.scale);
+    animated.offset.setValue(offset);
+  };
+
+  const rebase = (event: GestureResponderEvent) => {
+    const contact = readContact(event);
+    anchor.current = contact ? {contact, transform: transform.current} : null;
+    if (tap.current && event.nativeEvent.touches.length > 1) tap.current.moved = true;
+  };
+  const start = (event: GestureResponderEvent) => {
+    clearTimeout(closeTimer.current);
+    const contact = readContact(event);
+    tap.current = contact && event.nativeEvent.touches.length === 1
+      ? {point: contact.center, started: Date.now(), moved: false} : null;
+    rebase(event);
+  };
+  const move = (event: GestureResponderEvent) => {
+    const contact = readContact(event);
+    const from = anchor.current;
+    if (!contact) return;
+    if (tap.current && (event.nativeEvent.touches.length > 1 ||
+      Math.hypot(contact.center.x - tap.current.point.x, contact.center.y - tap.current.point.y) > tapSlop)) {
+      tap.current.moved = true;
+    }
+    if (!from || from.contact.key !== contact.key || (contact.distance > 0 && from.contact.distance === 0)) {
+      rebase(event);
+      return;
+    }
+    const initial = from.transform;
+    const scale = contact.distance && from.contact.distance
+      ? clamp(initial.scale * contact.distance / from.contact.distance, 1, maxPreviewScale)
+      : initial.scale;
+    const ratio = scale / initial.scale;
+    const cx = viewport.current.width / 2;
+    const cy = viewport.current.height / 2;
+    apply({scale, offset: {
+      x: contact.center.x - cx - (from.contact.center.x - cx - initial.offset.x) * ratio,
+      y: contact.center.y - cy - (from.contact.center.y - cy - initial.offset.y) * ratio,
+    }});
+  };
+  const release = () => {
+    const ended = Date.now();
+    const candidate = tap.current;
+    anchor.current = null;
+    tap.current = null;
+    const previous = previousTap.current;
+    previousTap.current = null;
+    if (!candidate || candidate.moved || ended - candidate.started > doubleTapMs) return;
+    if (previous && candidate.started - previous.ended <= doubleTapMs &&
+      Math.hypot(candidate.point.x - previous.point.x, candidate.point.y - previous.point.y) <= tapSlop * 4) {
+      apply(fitTransform);
+      return;
+    }
+    previousTap.current = {point: candidate.point, ended};
+    closeTimer.current = setTimeout(close, doubleTapMs);
+  };
+
+  return <View
+    accessibilityLabel="图片预览画布"
+    accessibilityHint="双指缩放，放大后拖动，双击复位，轻点退出"
+    accessible
+    accessibilityActions={[{name: 'activate', label: '退出图片预览'}]}
+    onAccessibilityAction={event => {if (event.nativeEvent.actionName === 'activate') close();}}
+    onAccessibilityEscape={close}
+    style={styles.imageGestureSurface}
+    onLayout={event => {
+      const {width, height} = event.nativeEvent.layout;
+      if (width === viewport.current.width && height === viewport.current.height) return;
+      viewport.current = {width, height};
+      anchor.current = null;
+      tap.current = null;
+      apply(fitTransform);
+    }}
+    onStartShouldSetResponder={() => true}
+    onResponderGrant={start}
+    onResponderStart={rebase}
+    onResponderMove={move}
+    onResponderEnd={rebase}
+    onResponderRelease={release}
+    onResponderTerminate={() => {anchor.current = null; tap.current = null; previousTap.current = null;}}
+  >
+    <View pointerEvents="none" style={styles.imageFullscreen}>
+      <Animated.Image
+        source={{uri}}
+        resizeMode="contain"
+        style={[styles.imageFullscreen, {transform: [{translateX: animated.offset.x}, {translateY: animated.offset.y}, {scale: animated.scale}]}]}
+        onLoad={event => {
+          const {width, height} = event.nativeEvent.source;
+          image.current = {width, height};
+          apply(transform.current);
+        }}
+        onError={onError}
+      />
+    </View>
+  </View>;
 }
 
 function ImagePreview({state, onError}: {state: MediaState; onError: () => void}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
-  const [zoom, setZoom] = useState(minPreviewScale);
   const [saving, setSaving] = useState(false);
-  const [viewport, setViewport] = useState({width: 0, height: 0});
-  const scale = useRef(new Animated.Value(minPreviewScale)).current;
-  const pan = useRef(new Animated.ValueXY({x: 0, y: 0})).current;
-  const zoomRef = useRef(minPreviewScale);
-  const panRef = useRef<Point>({x: 0, y: 0});
-  const lastTapAt = useRef(0);
-  const gesture = useRef({
-    mode: 'idle' as 'idle' | 'pan' | 'pinch',
-    startScale: minPreviewScale,
-    startDistance: 0,
-    startPan: {x: 0, y: 0},
-    startTouch: {x: 0, y: 0},
-    moved: false,
-  });
-
-  const applyTransform = useCallback((nextScale: number, nextPan: Point, animated = false) => {
-    const boundedScale = clamp(nextScale, minPreviewScale, maxPreviewScale);
-    const maximumX = viewport.width > 0 ? Math.max(0, (viewport.width * (boundedScale - 1)) / 2) : 0;
-    const maximumY = viewport.height > 0 ? Math.max(0, (viewport.height * (boundedScale - 1)) / 2) : 0;
-    const boundedPan = boundedScale <= minPreviewScale
-      ? {x: 0, y: 0}
-      : {x: clamp(nextPan.x, -maximumX, maximumX), y: clamp(nextPan.y, -maximumY, maximumY)};
-    zoomRef.current = boundedScale;
-    panRef.current = boundedPan;
-    setZoom(current => Math.abs(current - boundedScale) >= 0.01 ? boundedScale : current);
-    const changes = [
-      Animated.timing(scale, {toValue: boundedScale, duration: animated ? 160 : 0, useNativeDriver: true}),
-      Animated.timing(pan, {toValue: boundedPan, duration: animated ? 160 : 0, useNativeDriver: true}),
-    ];
-    if (animated) Animated.parallel(changes).start();
-    else {
-      scale.setValue(boundedScale);
-      pan.setValue(boundedPan);
-    }
-  }, [pan, scale, viewport.height, viewport.width]);
-
-  const resetTransform = useCallback((animated = false) => {
-    applyTransform(minPreviewScale, {x: 0, y: 0}, animated);
-  }, [applyTransform]);
-
-  const panResponder = useMemo(() => PanResponder.create({
-    // Android Image can otherwise become the responder before the canvas;
-    // capture both starts and moves so pinch/pan stay on this gesture surface.
-    onStartShouldSetPanResponder: () => true,
-    onStartShouldSetPanResponderCapture: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponderCapture: () => true,
-    onPanResponderGrant: event => {
-      const touches = event.nativeEvent.touches;
-      const next = gesture.current;
-      next.moved = false;
-      next.startPan = panRef.current;
-      next.startScale = zoomRef.current;
-      if (touches.length >= 2) {
-        next.mode = 'pinch';
-        next.startDistance = touchDistance(touches);
-      } else {
-        next.mode = 'pan';
-        next.startTouch = touchPoint(touches[0]);
-      }
-    },
-    onPanResponderMove: event => {
-      const touches = event.nativeEvent.touches;
-      const next = gesture.current;
-      if (touches.length >= 2) {
-        if (next.mode !== 'pinch') {
-          next.mode = 'pinch';
-          next.startScale = zoomRef.current;
-          next.startPan = panRef.current;
-          next.startDistance = touchDistance(touches);
-        }
-        const distance = touchDistance(touches);
-        if (next.startDistance > 0 && distance > 0) {
-          next.moved = true;
-          applyTransform(next.startScale * (distance / next.startDistance), next.startPan);
-        }
-        return;
-      }
-      if (touches.length !== 1) return;
-      const point = touchPoint(touches[0]);
-      if (next.mode !== 'pan') {
-        next.mode = 'pan';
-        next.startTouch = point;
-        next.startPan = panRef.current;
-        return;
-      }
-      const deltaX = point.x - next.startTouch.x;
-      const deltaY = point.y - next.startTouch.y;
-      if (Math.abs(deltaX) > 4 || Math.abs(deltaY) > 4) next.moved = true;
-      if (zoomRef.current > minPreviewScale) {
-        applyTransform(zoomRef.current, {x: next.startPan.x + deltaX, y: next.startPan.y + deltaY});
-      }
-    },
-    onPanResponderRelease: () => {
-      const wasTap = gesture.current.mode === 'pan' && !gesture.current.moved;
-      gesture.current.mode = 'idle';
-      if (zoomRef.current <= minPreviewScale + 0.01) resetTransform(false);
-      if (!wasTap) return;
-      const now = Date.now();
-      if (now - lastTapAt.current <= 280) {
-        lastTapAt.current = 0;
-        resetTransform(true);
-      } else {
-        lastTapAt.current = now;
-      }
-    },
-    onPanResponderTerminate: () => { gesture.current.mode = 'idle'; },
-  }), [applyTransform, resetTransform]);
-
-  const close = () => { resetTransform(false); setOpen(false); };
+  const close = () => setOpen(false);
   const save = () => {
     Alert.alert('保存图片', '将把当前图片保存到系统图片目录。', [
       {text: '取消', style: 'cancel'},
@@ -247,7 +265,7 @@ function ImagePreview({state, onError}: {state: MediaState; onError: () => void}
   return <>
     <Pressable
       accessibilityLabel="打开图片预览"
-      onPress={() => { resetTransform(false); setOpen(true); }}
+      onPress={() => setOpen(true)}
       onLongPress={save}
       delayLongPress={420}
       style={styles.imagePress}
@@ -255,22 +273,11 @@ function ImagePreview({state, onError}: {state: MediaState; onError: () => void}
       <Image accessibilityLabel="聊天图片" source={{uri: state.uri}} resizeMode="contain" style={styles.image} onError={onError} />
 
     </Pressable>
-    <Modal visible={open} transparent animationType="fade" onRequestClose={close}>
+    {open ? <Modal transparent animationType="fade" onRequestClose={close}>
       <View style={styles.imageModal}>
-        <View style={styles.imageModalTop}>
-          <Pressable accessibilityLabel="缩小图片" style={styles.zoomButton} onPress={() => applyTransform(zoomRef.current - 0.5, panRef.current, true)}><Text style={styles.zoomButtonText}>−</Text></Pressable>
-          <Text style={styles.zoomLabel}>{Math.round(zoom * 100)}%</Text>
-          <Pressable accessibilityLabel="放大图片" style={styles.zoomButton} onPress={() => applyTransform(zoomRef.current + 0.5, panRef.current, true)}><Text style={styles.zoomButtonText}>＋</Text></Pressable>
-          <Pressable accessibilityLabel="保存当前图片" style={styles.saveButton} onPress={save}><Text style={styles.saveButtonText}>{saving ? '保存中' : '保存'}</Text></Pressable>
-          <Pressable accessibilityLabel="关闭图片预览" style={styles.closeButton} onPress={close}><Text style={styles.closeButtonText}>关闭</Text></Pressable>
-        </View>
-        <View accessibilityLabel="图片预览画布" onLayout={event => setViewport({width: event.nativeEvent.layout.width, height: event.nativeEvent.layout.height})} style={styles.imageGestureSurface} {...panResponder.panHandlers}>
-          <View pointerEvents="none" style={styles.imageFullscreen}>
-            <Animated.Image source={{uri: state.uri}} resizeMode="contain" style={[styles.imageFullscreen, {transform: [{translateX: pan.x}, {translateY: pan.y}, {scale}]}]} onError={onError} />
-          </View>
-        </View>
+        <ImageGestureCanvas key={state.uri} uri={state.uri} onError={onError} close={close} />
       </View>
-    </Modal>
+    </Modal> : null}
   </>;
 }
 
@@ -417,19 +424,8 @@ const baseStyles = StyleSheet.create({
   mediaError: {fontSize: 12, color: C.danger},
   imagePress: {position: 'relative'},
   image: {width: '100%', height: 220, borderRadius: 16, backgroundColor: C.mutedSurface},
-  imageHint: {position: 'absolute', right: 9, bottom: 9, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: 'rgba(41,39,36,0.68)'},
-  imageHintText: {fontSize: 11, color: '#FFF9F2', fontWeight: '700'},
   imageModal: {flex: 1, backgroundColor: 'rgba(24,22,20,0.96)'},
-  imageModalTop: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 52, paddingBottom: 14},
-  zoomButton: {width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18, backgroundColor: '#3F3933'},
-  zoomButtonText: {color: '#FFF9F2', fontSize: 22, fontWeight: '800'},
-  zoomLabel: {minWidth: 46, textAlign: 'center', color: '#FFF9F2', fontSize: 13, fontWeight: '700'},
-  saveButton: {marginLeft: 'auto', borderRadius: 10, paddingHorizontal: 11, paddingVertical: 9, backgroundColor: C.primary},
-  saveButtonText: {color: '#FFF9F2', fontSize: 12, fontWeight: '800'},
-  closeButton: {borderRadius: 10, paddingHorizontal: 10, paddingVertical: 9, backgroundColor: '#3F3933'},
-  closeButtonText: {color: '#FFF9F2', fontSize: 12, fontWeight: '800'},
-  imageGestureHint: {paddingHorizontal: 18, paddingBottom: 8, textAlign: 'center', color: '#CFC6BC', fontSize: 11, fontWeight: '700'},
-  imageGestureSurface: {flex: 1, minHeight: 0, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', padding: 18},
+  imageGestureSurface: {flex: 1, overflow: 'hidden'},
   imageFullscreen: {width: '100%', height: '100%'},
   audioCard: {overflow: 'hidden', gap: 12, padding: 14, borderRadius: 18, borderWidth: 1, borderColor: '#ECDACE', backgroundColor: '#FFF8F1'},
   audioEngine: {width: 1, height: 1, opacity: 0},

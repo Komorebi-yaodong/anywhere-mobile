@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
-import {Alert, Image, Text, View} from 'react-native';
+import {Alert, Animated, Image, Modal, Text, View, type GestureResponderEvent} from 'react-native';
 
 import {ConversationMarkdown, ConversationMediaRefreshContext} from '../src/components/ConversationMarkdown';
 import type {RemoteRequest} from '../src/remote/api';
@@ -125,28 +125,96 @@ describe('ConversationMarkdown media rendering', () => {
     act(() => root.unmount());
   });
 
-  it('captures pinch, pan and double tap gestures on the full-screen image canvas', async () => {
-    const root = await render('![gesture](https://media.example/gesture.png)');
-    const open = root.root.findAll(node => node.props.accessibilityLabel === '打开图片预览')[0];
-    await act(async () => open.props.onPress());
-    const canvas = root.root.findByProps({accessibilityLabel: '图片预览画布'});
-    expect(typeof canvas.props.onStartShouldSetResponderCapture).toBe('function');
-    expect(typeof canvas.props.onMoveShouldSetResponderCapture).toBe('function');
-    expect(root.root.findAll(node =>
-      node.props.pointerEvents === 'none' && node.findAll(child => child.props.source?.uri === 'https://media.example/gesture.png').length > 0,
-    ).length).toBeGreaterThan(0);
-    expect(root.root.findAllByType(Text).map(node => node.props.children)).not.toContain('按钮缩放 · 放大后拖动 · 双击复位');
+  function imageTouchEvent(...points: Array<[string, number, number]>): GestureResponderEvent {
+    return {nativeEvent: {touches: points.map(([identifier, locationX, locationY]) => ({identifier, locationX, locationY}))}} as GestureResponderEvent;
+  }
 
-    // TestRenderer does not provide React Native's touchHistory required by
-    // PanResponder's responder callbacks. Runtime touch events do; assert the
-    // capture/transparent boundary here and keep the bounded button zoom check.
-    await act(async () => {
-      root.root.findAll(node => node.props.accessibilityLabel === '放大图片')[0].props.onPress();
-    });
-    expect(root.root.findAllByType(Text).some(node => (Array.isArray(node.props.children) ? node.props.children.join('') : String(node.props.children)) === '150%')).toBe(true);
-    act(() => root.unmount());
+  it('zooms about the pinch center, pans without a jump after lifting a finger, and clamps scale', async () => {
+    const writes = jest.spyOn(Animated.Value.prototype, 'setValue');
+    const root = await render('![gesture](https://media.example/gesture.png)');
+    try {
+      await act(async () => root.root.findAllByProps({accessibilityLabel: '打开图片预览'})[0].props.onPress());
+      const canvas = root.root.findByProps({accessibilityLabel: '图片预览画布'});
+      expect(canvas.props.onStartShouldSetResponder()).toBe(true);
+      for (const label of ['缩小图片', '放大图片', '保存当前图片', '关闭图片预览']) {
+        expect(root.root.findAllByProps({accessibilityLabel: label})).toHaveLength(0);
+      }
+      const image = canvas.findAllByType(Image)[0];
+      await act(async () => {
+        canvas.props.onLayout({nativeEvent: {layout: {width: 400, height: 400}}});
+        image.props.onLoad({nativeEvent: {source: {width: 400, height: 400}}});
+      });
+      const expectTransform = (scale: number, x: number, y: number) => {
+        expect(writes.mock.calls.slice(-3).map(([value]) => value)).toEqual([scale, x, y]);
+      };
+      const one = imageTouchEvent(['a', 200, 160]);
+      const pair = imageTouchEvent(['a', 200, 160], ['b', 300, 160]);
+      await act(async () => {
+        canvas.props.onResponderGrant(one);
+        canvas.props.onResponderStart(pair);
+        canvas.props.onResponderMove(imageTouchEvent(['a', 150, 160], ['b', 350, 160]));
+      });
+      expectTransform(2, -50, 40);
+
+      await act(async () => {
+        canvas.props.onResponderEnd(imageTouchEvent(['a', 150, 160]));
+        canvas.props.onResponderMove(imageTouchEvent(['a', 180, 180]));
+      });
+      expectTransform(2, -20, 60);
+
+      await act(async () => {
+        canvas.props.onResponderStart(imageTouchEvent(['a', 180, 180], ['b', 190, 180]));
+        canvas.props.onResponderMove(imageTouchEvent(['a', 100, 180], ['b', 280, 180]));
+      });
+      expect(writes.mock.calls.at(-3)?.[0]).toBe(4);
+      await act(async () => {
+        canvas.props.onResponderMove(imageTouchEvent(['a', 184, 180], ['b', 185, 180]));
+        canvas.props.onResponderRelease();
+      });
+      expectTransform(1, 0, 0);
+      expect(root.root.findAllByType(Modal)).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+      writes.mockRestore();
+    }
   });
 
+  it('restores fit on double tap, dismisses on single tap or Android back, and resets on reopen', async () => {
+    const writes = jest.spyOn(Animated.Value.prototype, 'setValue');
+    const root = await render('![gesture](https://media.example/gesture.png)');
+    jest.useFakeTimers();
+    try {
+      const open = () => root.root.findAllByProps({accessibilityLabel: '打开图片预览'})[0].props.onPress();
+      const canvas = () => root.root.findByProps({accessibilityLabel: '图片预览画布'});
+      const touch = imageTouchEvent(['a', 160, 180]);
+      const tap = () => {
+        canvas().props.onResponderGrant(touch);
+        canvas().props.onResponderRelease();
+      };
+      await act(async () => open());
+      await act(async () => {
+        canvas().props.onLayout({nativeEvent: {layout: {width: 400, height: 400}}});
+        canvas().props.onResponderGrant(imageTouchEvent(['a', 160, 180], ['b', 240, 180]));
+        canvas().props.onResponderMove(imageTouchEvent(['a', 120, 180], ['b', 280, 180]));
+        canvas().props.onResponderRelease();
+      });
+      expect(writes.mock.calls.at(-3)?.[0]).toBe(2);
+      await act(async () => {tap(); jest.advanceTimersByTime(120); tap(); jest.advanceTimersByTime(300);});
+      expect(writes.mock.calls.slice(-3).map(([value]) => value)).toEqual([1, 0, 0]);
+      expect(root.root.findAllByType(Modal)).toHaveLength(1);
+      await act(async () => {tap(); jest.advanceTimersByTime(281);});
+      expect(root.root.findAllByType(Modal)).toHaveLength(0);
+      await act(async () => open());
+      await act(async () => canvas().props.onLayout({nativeEvent: {layout: {width: 400, height: 400}}}));
+      expect(writes.mock.calls.slice(-3).map(([value]) => value)).toEqual([1, 0, 0]);
+      await act(async () => root.root.findByType(Modal).props.onRequestClose());
+      expect(root.root.findAllByType(Modal)).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+      jest.useRealTimers();
+      writes.mockRestore();
+    }
+  });
 
   it('requires explicit confirmation before exporting a long-pressed image to system pictures', async () => {
     const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
