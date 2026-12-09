@@ -6,7 +6,10 @@ import {
   Animated,
   Image,
   Modal,
+  Platform,
+  requireNativeComponent,
   type GestureResponderEvent,
+  type ViewProps,
   Pressable,
   StyleSheet,
   Text,
@@ -242,7 +245,36 @@ function ImageGestureCanvas({uri, onError, close}: {uri: string; onError: () => 
   </View>;
 }
 
-function ImagePreview({state, onError}: {state: MediaState; onError: () => void}) {
+type PhotoGestureProps = ViewProps & {imageAspectRatio: number; onPhotoDismiss: () => void};
+const NativePhotoGestureView = Platform.OS === 'android'
+  ? requireNativeComponent<PhotoGestureProps>('AnywherePhotoGestureView') : null;
+
+function AndroidPhotoCanvas({uri, onError, close}: {uri: string; onError: () => void; close: () => void}) {
+  const styles = useThemedStyles(baseStyles);
+  const [imageAspectRatio, setImageAspectRatio] = useState(0);
+  if (!NativePhotoGestureView) return null;
+  return <NativePhotoGestureView
+    style={styles.imageGestureSurface}
+    accessible
+    accessibilityLabel="图片预览画布"
+    accessibilityHint="双指缩放，放大后拖动，双击复位，轻点退出"
+    onPhotoDismiss={close}
+    imageAspectRatio={imageAspectRatio}
+  >
+    <Image
+      source={{uri}}
+      resizeMode="contain"
+      style={styles.imageFullscreen}
+      onLoad={event => {
+        const {width, height} = event.nativeEvent.source;
+        if (width > 0 && height > 0) setImageAspectRatio(width / height);
+      }}
+      onError={onError}
+    />
+  </NativePhotoGestureView>;
+}
+
+export function ImagePreview({state, onError}: {state: MediaState; onError: () => void}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -275,7 +307,9 @@ function ImagePreview({state, onError}: {state: MediaState; onError: () => void}
     </Pressable>
     {open ? <Modal transparent animationType="fade" onRequestClose={close}>
       <View style={styles.imageModal}>
-        <ImageGestureCanvas key={state.uri} uri={state.uri} onError={onError} close={close} />
+        {Platform.OS === 'android'
+          ? <AndroidPhotoCanvas key={state.uri} uri={state.uri} onError={onError} close={close} />
+          : <ImageGestureCanvas key={state.uri} uri={state.uri} onError={onError} close={close} />}
       </View>
     </Modal> : null}
   </>;

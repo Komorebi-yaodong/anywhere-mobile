@@ -16,6 +16,7 @@ class MainApplication : Application(), ReactApplication {
         PackageList(this).packages.apply {
           // This module owns the desktop-specific TLS certificate pinning boundary.
           add(PinnedGatewayPackage())
+          add(PhotoGesturePackage())
         },
     )
   }
