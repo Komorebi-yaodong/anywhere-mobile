@@ -46,6 +46,7 @@ export type ActiveConversationTurn = {
   terminal: boolean;
   truncated: boolean;
   segmentId?: string;
+  streamingUiMessageId?: string;
   historyLoaded?: boolean;
   errorCode?: string;
 };
@@ -1052,6 +1053,9 @@ export function useConversationWorkspace({
             ? (segmentChanged ? '' : current.reasoning) + stringValue(payload.reasoningDelta)
             : current.reasoning,
           segmentId: nextSegmentId,
+          streamingUiMessageId: event.event === 'assistant.delta'
+            ? stringValue(payload.uiMessageId) || (segmentChanged ? undefined : current.streamingUiMessageId)
+            : current.streamingUiMessageId,
           historyLoaded: terminal ? current.historyLoaded : false,
           submittedUiMessageId: event.event === 'assistant.started' ? stringValue(payload.userUiMessageId) || current.submittedUiMessageId : current.submittedUiMessageId,
           toolCalls: event.event === 'assistant.delta' && Array.isArray(payload.toolCalls)

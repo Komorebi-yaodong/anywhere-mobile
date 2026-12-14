@@ -510,6 +510,7 @@ test('forks from the message action and navigates only after confirmed completio
 test('renders document cards separately and edits only prose, never file labels or extracted content', async () => {
   openConfigSession();
   const props = workspaceProps();
+  mockActiveTurn = {requestId: 'fixture-edit-live', conversationId: 'conversation-shell-fixture', terminal: false};
   mockWorkspaceMessages = [{messageId: 'mixed-files', uiMessageId: 'ui-mixed-files', role: 'user', order: 1,
     payload: {content: [{type: 'text', text: '我正在写论文'}, {type: 'file', name: 'fixture.docx', previewable: false}, {type: 'text', text: 'file name:fixture.xlsx\nfile content:\nSYNTHETIC_XLSX_BODY\nfile end'}], reasoningContent: '', timestamp: '', completedTimestamp: '', toolCalls: []}}];
   let root!: TestRenderer.ReactTestRenderer;
@@ -518,7 +519,10 @@ test('renders document cards separately and edits only prose, never file labels 
   expect(root.root.findAll(node => node.props.accessibilityLabel === '消息文件附件').length).toBeGreaterThan(0);
   expect(root.root.findAllByType(Text).some(node => node.props.children === 'fixture.docx')).toBe(true);
   expect(root.root.findAllByType(Text).some(node => node.props.children === 'fixture.xlsx')).toBe(true);
-  await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '编辑消息' && typeof node.props.onPress === 'function')[0].props.onPress());
+  const edit = root.root.findAll(node => node.props.accessibilityLabel === '编辑消息' && typeof node.props.onPress === 'function')[0];
+  expect(edit.props.disabled).toBe(false);
+  expect(root.root.findAll(node => node.props.accessibilityLabel === '删除消息')[0].props.disabled).toBe(true);
+  await act(async () => edit.props.onPress());
   const editor = root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息内容')!;
   expect(editor.props.value).toBe('我正在写论文');
   expect(editor.props.value).not.toContain('fixture');

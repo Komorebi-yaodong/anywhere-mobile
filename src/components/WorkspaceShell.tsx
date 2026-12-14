@@ -1853,6 +1853,8 @@ const ChatPage = React.forwardRef<
               onEdit={() => actions.current.onEdit(item)}
               onDelete={() => actions.current.onDelete(item)}
               writable={writable && (!activeTurn || activeTurn.terminal)}
+              editWritable={writable && (!activeTurn || activeTurn.terminal || item.role === 'user' ||
+                item.uiMessageId !== (activeTurn.streamingUiMessageId || lastAssistant))}
               choiceWritable={writable}
               reask={
                 writable && (!activeTurn || activeTurn.terminal) && item.uiMessageId === lastAssistant
@@ -2342,6 +2344,7 @@ const MessageCard = React.memo(function MessageCardView({
   onEdit,
   onDelete,
   writable,
+  editWritable,
   choiceWritable,
 }: {
   message: RemoteMessage;
@@ -2356,6 +2359,7 @@ const MessageCard = React.memo(function MessageCardView({
   onSubmitChoice: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>;
   reask?: () => void;
   resend?: () => void;
+  editWritable?: boolean;
   choiceWritable?: boolean;
   onFork: () => void;
   onEdit: () => void;
@@ -2392,7 +2396,7 @@ const MessageCard = React.memo(function MessageCardView({
       {message.payload.toolCalls?.length ? <View style={[styles.toolList, toolOnly && styles.toolListFullWidth]}>{message.payload.toolCalls.map(tool => <ToolCallCard key={tool.id || tool.name} tool={tool} pending={pendingChoices[tool.id]} writable={choiceWritable ?? writable} onSubmit={onSubmitChoice} />)}</View> : null}
       <View style={[styles.messageTools, isUser && styles.messageToolsRight]}>
         <Pressable accessibilityLabel="复制消息" onPress={() => Clipboard.setString(copyText)}><AppIcon name="copy" size={17} /></Pressable>
-        {editableMessage ? <Pressable disabled={!writable} accessibilityLabel="编辑消息" onPress={onEdit}><AppIcon name="edit" size={17} /></Pressable> : null}
+        {editableMessage ? <Pressable disabled={!(editWritable ?? writable)} accessibilityLabel="编辑消息" onPress={onEdit}><AppIcon name="edit" size={17} /></Pressable> : null}
         {editableMessage ? <Pressable disabled={!writable} accessibilityLabel="Fork会话" onPress={onFork}><AppIcon name="fork" size={17} /></Pressable> : null}
         {editableMessage ? <Pressable disabled={!writable} accessibilityLabel="删除消息" onPress={onDelete}><AppIcon name="delete" size={17} /></Pressable> : null}
         {reask ? <Pressable onPress={reask} accessibilityLabel="重答"><AppIcon name="reask" size={17} /></Pressable> : null}
