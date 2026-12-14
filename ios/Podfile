@@ -5,7 +5,9 @@ require Pod::Executable.execute_command('node', ['-p',
     {paths: [process.argv[1]]},
   )', __dir__]).strip
 
-platform :ios, min_ios_version_supported
+# Iroh ships an iOS 17.5 binary. Keep the legacy iOS 15.1 build available without it.
+smart_connect = ENV['ANYWHERE_IOS_CONNECT'] == '1'
+platform :ios, (smart_connect ? '17.5' : min_ios_version_supported)
 prepare_react_native_project!
 
 linkage = ENV['USE_FRAMEWORKS']
@@ -24,6 +26,36 @@ target 'AnywhereMobile' do
   )
 
   post_install do |installer|
+    project = installer.aggregate_targets.first.user_project
+    app = project.targets.find { |target| target.name == 'AnywhereMobile' }
+    url = 'https://github.com/n0-computer/iroh-ffi.git'
+    objects = Xcodeproj::Project::Object
+    package = project.root_object.package_references.find { |ref| ref.respond_to?(:repositoryURL) && ref.repositoryURL == url }
+    product = app.package_product_dependencies.find { |dep| dep.product_name == 'IrohLib' }
+    if smart_connect
+      package ||= project.new(objects::XCRemoteSwiftPackageReference)
+      package.repositoryURL = url
+      package.requirement = { 'kind' => 'exactVersion', 'version' => '1.2.0' }
+      project.root_object.package_references << package unless project.root_object.package_references.include?(package)
+      unless product
+        product = project.new(objects::XCSwiftPackageProductDependency)
+        product.package = package
+        product.product_name = 'IrohLib'
+        app.package_product_dependencies << product
+        build_file = project.new(objects::PBXBuildFile)
+        build_file.product_ref = product
+        app.frameworks_build_phase.files << build_file
+      end
+    elsif product
+      app.frameworks_build_phase.files.select { |f| f.product_ref == product }.each(&:remove_from_project)
+      product.remove_from_project
+      package&.remove_from_project
+    end
+    app.build_configurations.each do |configuration|
+      configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = smart_connect ? '17.5' : '15.1'
+    end
+    project.save
+
     react_native_post_install(
       installer,
       config[:reactNativePath],

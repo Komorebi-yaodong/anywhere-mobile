@@ -34,7 +34,11 @@ export type GatewayEvent = {
   failureCode?: string;
 };
 
+export type GatewayState = {connected: boolean; queuedBytes: number; path?: 'direct' | 'relay'};
+
 type PinnedGatewayModule = {
+  openTunnel?(handle: string, desktop: string, capability: string): Promise<string>;
+  closeTunnel?(handle: string): void;
 
   postJson(options: HttpsPostOptions): Promise<NativeHttpResponse>;
   connectSocket(options: SocketConnectOptions): Promise<void>;
@@ -50,7 +54,7 @@ type PinnedGatewayModule = {
   releaseImage(connectionId: string, handle: string): Promise<void>;
   disconnect(connectionId: string): Promise<void>;
 
-  socketState(connectionId: string): Promise<{connected: boolean; queuedBytes: number}>;
+  socketState(connectionId: string): Promise<GatewayState>;
 };
 
 const nativeModule = NativeModules.PinnedGateway as PinnedGatewayModule | undefined;
@@ -88,6 +92,13 @@ function normalizeTls(options: TransportTlsOptions): TransportTlsOptions {
 }
 
 export const PinnedGateway = {
+  async openTunnel(handle: string, desktop: string, capability: string): Promise<string> {
+    if (!nativeModule.openTunnel) throw new Error('CONNECT_UNAVAILABLE');
+    const url = await nativeModule.openTunnel(handle, desktop, capability);
+    if (!/^https:\/\/127\.0\.0\.1:\d{1,5}$/.test(url)) throw new Error('CONNECT_UNAVAILABLE');
+    return url;
+  },
+  closeTunnel(handle: string) { nativeModule.closeTunnel?.(handle); },
 
 
   registerImage: (connectionId: string, path: string, name: string, type: string) => nativeModule.registerImage(connectionId, path, name, type),
@@ -99,7 +110,7 @@ export const PinnedGateway = {
   enableSessionTransfers: (connectionId: string) => nativeModule.enableSessionTransfers(connectionId),
   sendPayload: (connectionId: string, payload: string) => nativeModule.sendPayload(connectionId, payload),
 
-  socketState(connectionId: string): Promise<{connected: boolean; queuedBytes: number}> {
+  socketState(connectionId: string): Promise<GatewayState> {
     if (!connectionId.trim()) throw new Error('connectionId 不能为空。');
     return nativeModule.socketState(connectionId.trim());
   },

@@ -11,6 +11,8 @@ RCT_EXTERN_METHOD(deleteCapture:(NSString *)captureId resolver:(RCTPromiseResolv
 @end
 
 @interface RCT_EXTERN_MODULE(PinnedGateway, RCTEventEmitter)
+RCT_EXTERN_METHOD(openTunnel:(NSString *)handle desktop:(NSString *)desktop capability:(NSString *)capability resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(closeTunnel:(NSString *)handle)
 
 
 

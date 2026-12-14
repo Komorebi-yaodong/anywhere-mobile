@@ -4,6 +4,7 @@ import {normalizePublicKey} from '../remote/crypto';
 export type TransportTlsMode = 'pinned' | 'system';
 
 export type PairingPayload = {
+  connectId?: string;
   v: 2;
   desktopId: string;
   desktopName: string;
@@ -25,6 +26,7 @@ export type AvatarCache = {
 };
 
 export type PairedDesktop = {
+  connectId?: string;
   id: string;
   name: string;
   profileName?: string;
@@ -163,6 +165,7 @@ export function normalizePairingPayload(input: Partial<PairingPayload>): Pairing
     : inferTlsMode(endpoint);
   return {
     v: 2,
+    ...(validConnectId(input.connectId) && {connectId: input.connectId}),
     desktopId,
     desktopName,
     endpoint,
@@ -180,6 +183,7 @@ export function parsePairingPayload(raw: string): PairingPayload {
   const source = parseObject(raw);
   return normalizePairingPayload({
     v: Number(source.v) as 2,
+    connectId: validConnectId(source.p) ? source.p : undefined,
     desktopId: readString(source, ['desktopId', 'd']),
     desktopName: readString(source, ['desktopName', 'n']),
     endpoint: readString(source, ['endpoint', 'e']),
@@ -192,8 +196,16 @@ export function parsePairingPayload(raw: string): PairingPayload {
   });
 }
 
-/** Returns only QR-provided, already paired endpoints; no network discovery occurs. */
-export function orderedPairedEndpoints(desktop: Pick<PairedDesktop, 'endpoint' | 'endpoints'>): string[] {
+export function validConnectId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+}
+
+export function smartEndpoint(id?: string): string | undefined {
+  return validConnectId(id) ? `https://connect.invalid/${id}` : undefined;
+}
+
+/** A smart route is a logical address. Its temporary loopback port never enters the device index. */
+export function orderedPairedEndpoints(desktop: Pick<PairedDesktop, 'endpoint' | 'endpoints' | 'connectId'>): string[] {
   const primary = normalizeEndpoint(desktop.endpoint);
   const known = Array.isArray(desktop.endpoints) ? desktop.endpoints : [];
   const values = [primary, ...known]
@@ -201,7 +213,9 @@ export function orderedPairedEndpoints(desktop: Pick<PairedDesktop, 'endpoint' |
       try { return normalizeEndpoint(value); } catch { return ''; }
     })
     .filter(Boolean);
-  return [...new Set(values)];
+  const smart = smartEndpoint(desktop.connectId);
+  const direct = values.filter(value => new URL(value).hostname !== 'connect.invalid');
+  return [...new Set(smart ? [smart, ...direct] : direct)];
 }
 
 export function withDesktopEndpoint(desktop: PairedDesktop, endpoint: string): PairedDesktop {
@@ -214,7 +228,7 @@ export function withDesktopEndpoint(desktop: PairedDesktop, endpoint: string): P
     ...desktop,
     endpoint: normalized,
     endpoints,
-    tlsMode: inferTlsMode(normalized),
+    tlsMode: normalized === smartEndpoint(desktop.connectId) ? 'pinned' : inferTlsMode(normalized),
   };
 }
 

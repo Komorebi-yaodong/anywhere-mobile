@@ -1,4 +1,5 @@
-import {inferTlsMode, orderedPairedEndpoints, type PairingPayload, type PairedDesktop} from '../domain/pairing';
+import {openRoute} from './smartConnect';
+import {inferTlsMode, smartEndpoint, orderedPairedEndpoints, type PairingPayload, type PairedDesktop} from '../domain/pairing';
 import {PinnedGateway, TransportTlsOptions} from '../native/PinnedGateway';
 import {
   DeviceIdentitySecret,
@@ -35,10 +36,21 @@ type PairingConfirmResponse = {
   device?: {deviceId?: string};
 };
 
-// Native HTTPS errors share one bridge code. Only explicitly unreachable network
-// errors may try another QR-provided address; TLS/identity/HTTP failures fail closed.
+async function pairingPost(payload: PairingPayload, path: string, body: string) {
+  if (payload.endpoint !== smartEndpoint(payload.connectId)) {
+    return PinnedGateway.postJson({endpoint: payload.endpoint, path, body, ...tlsOptions(payload)});
+  }
+  const handle = `${payload.pairingId}:${path}`;
+  try {
+    const endpoint = await openRoute(handle, payload.connectId!, payload.pairingChallenge);
+    return await PinnedGateway.postJson({endpoint, path, body, tlsMode: 'pinned', certificateFingerprint: payload.certificateFingerprint});
+  } finally { PinnedGateway.closeTunnel(handle); }
+}
+
+// Only unreachable routes can fall back. TLS, identity and proof failures end the attempt.
 function canTryPairingEndpoint(error: unknown): boolean {
   const failure = error as {code?: string; message?: string};
+  if (failure?.code === 'CONNECT_UNAVAILABLE' || failure?.message === 'CONNECT_UNAVAILABLE') return true;
   if (failure?.code !== 'HTTPS_REQUEST_FAILED') return false;
   const message = String(failure.message || '');
   if (/certificate|ssl|tls|pinning|fingerprint|hostname|证书|指纹|主机名/i.test(message)) return false;
@@ -163,15 +175,10 @@ export async function pairDesktop({
   let startResponse: PairingStartResponse | undefined;
   for (let index = 0; index < candidates.length; index++) {
     const endpoint = candidates[index];
-    selectedPayload = {...payload, endpoint, tlsMode: inferTlsMode(endpoint)};
+    selectedPayload = {...payload, endpoint, tlsMode: endpoint === smartEndpoint(payload.connectId) ? 'pinned' : inferTlsMode(endpoint)};
     let startHttp;
     try {
-      startHttp = await PinnedGateway.postJson({
-        endpoint,
-        path: REMOTE_PAIR_START_PATH,
-        body: JSON.stringify(started.envelope),
-        ...tlsOptions(selectedPayload),
-      });
+      startHttp = await pairingPost(selectedPayload, REMOTE_PAIR_START_PATH, JSON.stringify(started.envelope));
     } catch (error) {
       if (index + 1 < candidates.length && canTryPairingEndpoint(error)) continue;
       throw error;
@@ -184,7 +191,6 @@ export async function pairDesktop({
     break;
   }
   if (!startResponse) throw remoteError('remote_pairing_start_failed');
-  const transport = tlsOptions(selectedPayload);
   const completed = completeDevicePairing({
     devicePrivateKey: identity.privateKey,
     desktopPublicKey: payload.desktopIdentityPublicKey,
@@ -201,12 +207,7 @@ export async function pairDesktop({
     deviceId: identity.deviceId,
     deviceProof: completed.deviceProof,
   });
-  const confirmHttp = await PinnedGateway.postJson({
-    endpoint: selectedPayload.endpoint,
-    path: REMOTE_PAIR_CONFIRM_PATH,
-    body: JSON.stringify(confirmation),
-    ...transport,
-  });
+  const confirmHttp = await pairingPost(selectedPayload, REMOTE_PAIR_CONFIRM_PATH, JSON.stringify(confirmation));
   const confirmResponse = normalizeConfirmResponse(
     parseHttpObject(confirmHttp.status, confirmHttp.body, 'confirm'),
     payload,
@@ -226,6 +227,7 @@ export async function pairDesktop({
     name: confirmResponse.desktopName.trim() || payload.desktopName,
     endpoint: selectedPayload.endpoint,
     endpoints: payload.endpoints,
+    ...(payload.connectId && {connectId: payload.connectId}),
     certificateFingerprint: payload.certificateFingerprint,
     desktopIdentityPublicKey: payload.desktopIdentityPublicKey,
     tlsMode: selectedPayload.tlsMode,

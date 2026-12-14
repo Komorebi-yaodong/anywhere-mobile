@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CD794983B28C2E0334A31C11 /* ConnectTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD794983B28C2E0334A31C12; };
 
 		AA02AA02AA02AA02AA02AA01 /* GatewayNativeSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA02AA02AA02AA02AA02AA03; };
 		AA02AA02AA02AA02AA02AA02 /* GatewayNativeUploads.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA02AA02AA02AA02AA02AA04; };
@@ -19,6 +20,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		CD794983B28C2E0334A31C12 /* ConnectTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnywhereMobile/ConnectTunnel.swift; sourceTree = "<group>"; };
 
 		AA02AA02AA02AA02AA02AA03 /* GatewayNativeSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnywhereMobile/GatewayNativeSession.swift; sourceTree = "<group>"; };
 		AA02AA02AA02AA02AA02AA04 /* GatewayNativeUploads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnywhereMobile/GatewayNativeUploads.swift; sourceTree = "<group>"; };
@@ -54,6 +56,7 @@
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				761780EC2CA45674006654EE /* AppDelegate.swift */,
 				A1B2C3D4E5F60708090A0B0A /* PinnedGateway.swift */,
+				CD794983B28C2E0334A31C12 /* ConnectTunnel.swift */,
 				A1B2C3D4E5F60708090A0B0B /* PinnedGatewayBridge.m */,
 
 				AA02AA02AA02AA02AA02AA03 /* GatewayNativeSession.swift */,
@@ -261,6 +264,7 @@
 			files = (
 				761780ED2CA45674006654EE /* AppDelegate.swift in Sources */,
 				A1B2C3D4E5F60708090A0B0C /* PinnedGateway.swift in Sources */,
+				CD794983B28C2E0334A31C11 /* ConnectTunnel.swift in Sources */,
 				A1B2C3D4E5F60708090A0B0D /* PinnedGatewayBridge.m in Sources */,
 
 				AA02AA02AA02AA02AA02AA01 /* GatewayNativeSession.swift in Sources */,

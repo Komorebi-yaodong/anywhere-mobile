@@ -94,6 +94,31 @@ final class PinnedGateway: RCTEventEmitter, URLSessionDelegate, URLSessionWebSoc
     let uploads: GatewayNativeUploads
   }
 
+  #if canImport(IrohLib)
+  private var tunnels: [String: ConnectTunnel] = [:]
+
+  @objc(openTunnel:desktop:capability:resolver:rejecter:)
+  func openTunnel(_ handle: String, desktop: String, capability: String,
+                  resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    let tunnel = ConnectTunnel(resolve: resolve, reject: reject)
+    withStateLock { tunnels.updateValue(tunnel, forKey: handle) }?.close()
+    tunnel.open(desktop: desktop, capability: capability)
+  }
+
+  @objc(closeTunnel:)
+  func closeTunnel(_ handle: String) {
+    withStateLock { tunnels.removeValue(forKey: handle) }?.close()
+  }
+  #else
+  @objc(openTunnel:desktop:capability:resolver:rejecter:)
+  func openTunnel(_ handle: String, desktop: String, capability: String,
+                  resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    reject("CONNECT_UNAVAILABLE", "智能连接暂不可用", nil)
+  }
+  @objc(closeTunnel:)
+  func closeTunnel(_ handle: String) {}
+  #endif
+
   private let stateLock = NSLock()
   private var sessionPolicies: [ObjectIdentifier: TLSPolicy] = [:]
   private var sockets: [String: URLSessionWebSocketTask] = [:]
@@ -280,7 +305,11 @@ final class PinnedGateway: RCTEventEmitter, URLSessionDelegate, URLSessionWebSoc
       guard let socket = sockets[connectionId] else { return false }
       return socket.state == .running && socket.closeCode == .invalid
     }
-    resolve(["connected": connected, "queuedBytes": 0])
+    var result: [String: Any] = ["connected": connected, "queuedBytes": 0]
+    #if canImport(IrohLib)
+    if let tunnel = withStateLock({ tunnels[connectionId] }) { result["path"] = tunnel.path() }
+    #endif
+    resolve(result)
   }
 
 

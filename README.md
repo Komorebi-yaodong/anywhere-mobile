@@ -79,13 +79,13 @@ Anywhere Mobile 不是独立的云端聊天服务。它与用户主动开启并�
 
 ## 快速开始
 
-1. 在 Anywhere Desktop 中启用移动端连接功能，并确认 Desktop 正在运行。
+1. 在 Anywhere Desktop 的「手机远程」开启服务和「智能连接」。
 2. 在 Android 或 iOS 上安装 Anywhere Mobile。
 3. 在 Mobile 中扫描 Desktop 显示的二维码，或粘贴二维码内容。
-4. 在两端核对六位验证码后确认配对。
+4. 输入电脑上显示的 6 位验证码。
 5. 从首页进入智能体（Agent）路由。
 
-如果 Mobile 显示连接错误，请先确认 Desktop 仍在运行、网络可达且未撤销该设备。不要通过关闭证书验证或重新使用旧二维码来绕过安全检查。
+智能连接通过 `pp.141277.xyz` 协助设备会合，自动选择直连或加密中继。更换网络后无需重新扫码。已配对的手机在升级后通过原地址连上一次，即可接收电脑的智能连接信息。关闭智能连接后仍可使用原局域网或自定义 Tunnel。
 
 ## 平台支持与构建
 
@@ -148,12 +148,12 @@ Set-Location android
 
 ### iOS
 
-iOS 原生构建必须在 macOS 上完成：
+iOS 原生构建在 macOS 上完成。智能连接使用 IrohLib 1.2.0，部署目标为 iOS 17.5；兼容 iOS 15.1 的局域网与 Tunnel 构建可省略环境变量。
 
 ```bash
 cd ios
 bundle install
-bundle exec pod install
+ANYWHERE_IOS_CONNECT=1 bundle exec pod install
 cd ..
 pnpm ios
 ```

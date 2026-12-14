@@ -1,4 +1,5 @@
-import type {PairedDesktop} from '../domain/pairing';
+import {smartEndpoint, type PairedDesktop} from '../domain/pairing';
+import {openRoute} from './smartConnect';
 
 import {AppState} from 'react-native';
 
@@ -11,6 +12,7 @@ import {createResultTransferReader, RESULT_TRANSFER_CAPABILITY} from './resultTr
 import {ADAPTIVE_TRANSFER_CAPABILITY} from './adaptiveTransfer';
 import {
   GatewayEvent,
+  type GatewayState,
   PinnedGateway,
   subscribeGatewayEvents,
   TransportTlsOptions,
@@ -199,12 +201,22 @@ export class RemoteClient {
       this.armConnectDeadline('remote_transport_connect_timeout', 15_000);
     });
     try {
-      const nativeConnect = PinnedGateway.connectSocket({
-        connectionId: this.connectionId,
-        endpoint: this.desktop.endpoint,
-        path: REMOTE_SOCKET_PATH,
-        ...this.tlsOptions(),
-      });
+      const generation = this.eventGeneration;
+      const dial = async () => {
+        const smart = this.desktop.endpoint === smartEndpoint(this.desktop.connectId);
+        const endpoint = smart
+          ? await openRoute(this.connectionId, this.desktop.connectId!, this.rootSecret)
+          : this.desktop.endpoint;
+        if (generation !== this.eventGeneration) {
+          if (smart) PinnedGateway.closeTunnel(this.connectionId);
+          return;
+        }
+        await PinnedGateway.connectSocket({
+          connectionId: this.connectionId, endpoint, path: REMOTE_SOCKET_PATH,
+          ...(smart ? {tlsMode: 'pinned' as const, certificateFingerprint: this.desktop.certificateFingerprint} : this.tlsOptions()),
+        });
+      };
+      const nativeConnect = dial();
       await Promise.all([nativeConnect, connected]);
     } catch (error) {
       this.failConnection(asError(error));
@@ -330,7 +342,7 @@ export class RemoteClient {
     return {requestId, response};
   }
 
-  async nativeState() {
+  async nativeState(): Promise<GatewayState> {
     if (this.status !== 'online') return {connected: false, queuedBytes: 0};
     return PinnedGateway.socketState(this.connectionId);
   }
@@ -615,6 +627,7 @@ export class RemoteClient {
 
   private cleanup(closeStatus: boolean, cause: Error = new RemoteRpcError('remote_client_closed')): void {
 
+    if (this.desktop.endpoint === smartEndpoint(this.desktop.connectId)) PinnedGateway.closeTunnel(this.connectionId);
     this.eventGeneration += 1;
     this.transfers?.close();
     this.transfers = undefined;

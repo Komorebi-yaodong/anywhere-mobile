@@ -1,10 +1,13 @@
 import {clearSettings, beginSettingsMutation, endSettingsMutation, settingsMutation, registerSettingsDesktop, applySettingsMutation} from '../services/settingsCache';
 
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {version} from '../../package.json';
 import {AppState, Platform} from 'react-native';
 
 import {
   orderedPairedEndpoints,
+  smartEndpoint,
+  validConnectId,
   withDesktopEndpoint,
   type DesktopStatus,
   type PairedDesktop,
@@ -31,6 +34,7 @@ export type DesktopRuntime = PairedDesktop & {
   detail?: string;
   connectionGeneration?: number;
   reconnectFailed?: boolean;
+  path?: 'direct' | 'relay';
 };
 
 
@@ -91,7 +95,7 @@ export function useDesktops() {
     const next = mutationTail.current.catch(() => undefined).then(async () => {
       const before = desktopsRef.current;
       const proposed = change(before);
-      await saveDesktopIndex(proposed.map(({status: _status, detail: _detail, connectionGeneration: _generation, reconnectFailed: _reconnectFailed, ...desktop}) => desktop));
+      await saveDesktopIndex(proposed.map(({status: _status, detail: _detail, connectionGeneration: _generation, reconnectFailed: _reconnectFailed, path: _path, ...desktop}) => desktop));
       // Apply only the requested fields to the latest runtime after storage.
       // The mutation callback must be pure: connection callbacks remain sole
       // owners of status/generation while this persistence lane waits.
@@ -134,7 +138,7 @@ export function useDesktops() {
         reconnectTimers.current.delete(desktop.id);
         // connect() is the sole failure owner: it updates the user-facing state
         // and schedules at most one next attempt after all safe endpoints fail.
-        connectRef.current(desktop).catch(() => undefined);
+        connectRef.current(desktopsRef.current.find(item => item.id === desktop.id) ?? desktop).catch(() => undefined);
       }, delay);
       reconnectTimers.current.set(desktop.id, timer);
     },
@@ -166,6 +170,13 @@ export function useDesktops() {
     [],
   );
 
+  const refreshPath = useCallback((desktop: PairedDesktop, client: RemoteClient) => {
+    if (!desktop.connectId || desktop.endpoint !== smartEndpoint(desktop.connectId)) return;
+    client.nativeState().then(state => {
+      if (clients.current.get(desktop.id) === client && state.path) update(desktop.id, {path: state.path});
+    }).catch(() => undefined);
+  }, [update]);
+
   const connect = useCallback(
     async (desktop: PairedDesktop) => {
       if (appState.current !== 'active') return;
@@ -187,7 +198,7 @@ export function useDesktops() {
         if (!credential) {
           update(desktop.id, {
             status: '错误',
-            detail: 'Keychain/Keystore 中没有 Remote v2 root secret，请移除后重新配对。',
+            detail: '请重新扫码配对。',
           });
           return;
         }
@@ -208,7 +219,7 @@ export function useDesktops() {
               if (status === 'online') {
                 becameOnline = true;
                 onlineSince = Date.now();
-                update(desktop.id, {status: '在线', detail: undefined, connectionGeneration: generation, reconnectFailed: false});
+                update(desktop.id, {status: '在线', detail: undefined, connectionGeneration: generation, reconnectFailed: false, path: undefined});
               } else if (status === 'connecting' || status === 'handshaking') {
                 update(desktop.id, {
                   status: '连接中',
@@ -231,6 +242,19 @@ export function useDesktops() {
             },
             onEvent: event => {
               if (connectGenerations.current.get(desktop.id) !== generation || clients.current.get(desktop.id) !== client) return;
+              if (event.event === 'remote.welcome' || event.event === 'remote.connect.changed') {
+                const id = event.payload.connectId;
+                const known = desktopsRef.current.find(item => item.id === desktop.id);
+                if (known && (validConnectId(id) || id === null) && (id ?? undefined) !== known.connectId) {
+                  mutateIndex(current => current.map(item => {
+                    if (item.id !== desktop.id || connectGenerations.current.get(item.id) !== generation) return item;
+                    const endpoints = item.endpoints.filter(url => url !== smartEndpoint(item.connectId));
+                    const endpoint = item.endpoint === smartEndpoint(item.connectId)
+                      ? (smartEndpoint(id ?? undefined) ?? endpoints[0] ?? item.endpoint) : item.endpoint;
+                    return {...item, connectId: id ?? undefined, endpoint, endpoints};
+                  })).catch(() => undefined);
+                }
+              }
               for (const listener of eventListeners.current) listener(desktop.id, event);
             },
           });
@@ -238,6 +262,7 @@ export function useDesktops() {
           try {
             await client.connect();
 
+            refreshPath(candidate, client);
             endpointHealth.current.success(desktop.id, endpoint);
             if (connectGenerations.current.get(desktop.id) !== generation || clients.current.get(desktop.id) !== client) {
               await client.close();
@@ -246,12 +271,12 @@ export function useDesktops() {
             client.request('remote.device.profile.update', {
               platform: Platform.OS,
               deviceModel: deviceModel(),
-              appVersion: '0.0.1',
+              appVersion: version,
             }).catch(() => undefined);
             if (connectGenerations.current.get(desktop.id) !== generation || clients.current.get(desktop.id) !== client) return;
             if (candidate.endpoint !== desktop.endpoint) {
               await mutateIndex(current => current.map(item => item.id === desktop.id && connectGenerations.current.get(desktop.id) === generation
-                ? {...item, endpoint: candidate.endpoint, endpoints: candidate.endpoints, tlsMode: candidate.tlsMode} : item)).catch(() => undefined);
+                ? {...item, endpoint: candidate.endpoint, endpoints: candidate.endpoints.filter(url => url !== smartEndpoint(candidate.connectId)), tlsMode: candidate.tlsMode} : item)).catch(() => undefined);
             }
             return;
           } catch (error) {
@@ -279,7 +304,7 @@ export function useDesktops() {
         if (connecting.current.get(desktop.id) === run) connecting.current.delete(desktop.id);
       }
     },
-    [clearReconnect, mutateIndex, scheduleReconnect, update, request],
+    [clearReconnect, mutateIndex, scheduleReconnect, update, request, refreshPath],
   );
   connectRef.current = connect;
 
@@ -423,11 +448,12 @@ export function useDesktops() {
         // Native WebSocket ping owns transport liveness. An application-level
         // ping can fail transiently while its socket is still valid; never
         // replace an online E2EE session from this single RPC failure.
+        if (client) refreshPath(desktop, client);
         client?.request('remote.ping').catch(() => undefined);
       }
     }, pingEveryMs);
     return () => clearInterval(timer);
-  }, [scheduleReconnect]);
+  }, [scheduleReconnect, refreshPath]);
 
   useEffect(
     () => () => {
@@ -461,7 +487,7 @@ export function useDesktops() {
           displayName: defaultDeviceName(),
           platform: Platform.OS,
           deviceModel: deviceModel(),
-          appVersion: '0.0.1',
+          appVersion: version,
         },
       });
       const name = connectionName?.trim().replace(/\s+/g, ' ').slice(0, 80);

@@ -222,7 +222,7 @@ function AppContent() {
         <StatusBar barStyle={theme.dark ? 'light-content' : 'dark-content'} />
         <ScrollView contentContainerStyle={styles.page}>
           <View style={styles.homeHeader}><View style={styles.homeHeaderCopy}><Text style={styles.brand}>你的Anywhere空间</Text></View><Pressable accessibilityLabel="外观设置" style={styles.appearanceButton} onPress={() => setShowAppearance(true)}><AppIcon name={theme.dark ? 'moon' : 'sun'} size={21} color={theme.colors.text} /></Pressable></View>
-          <Text style={styles.subtitle}>连接你的Anywhere，随时随地使用Agent</Text>
+          <Text style={styles.subtitle}>连接你的电脑，随时使用智能体</Text>
 
           <View style={styles.actions}>
             <Pressable
@@ -278,7 +278,9 @@ function AppContent() {
                       </Pressable>
                     </View>
                     <View style={styles.desktopMetaLine}>
-                      <Text style={styles.desktopStatus}>{desktop.status}</Text>
+                      <Text style={styles.desktopStatus}>
+                        {desktop.status}{canEnter && desktop.path ? (desktop.path === 'direct' ? ' · 直连' : ' · 加密中继') : ''}
+                      </Text>
                       <Pressable onPress={event => { event?.stopPropagation(); removeDesktop(desktop); }}>
                         <Text style={styles.removeText}>移除</Text>
                       </Pressable>
@@ -504,7 +506,7 @@ function PairingConfirmation({
         <View style={styles.confirmSheet}>
           <Text style={styles.modalTitle}>连接验证</Text>
           <Text style={styles.confirmText}>
-            输入远程桌面上显示的六位验证码以确认连接。
+            输入电脑上显示的 6 位验证码。
           </Text>
           <Text numberOfLines={2} style={styles.deviceName}>
             {candidate?.desktopName || '远程桌面'}

@@ -44,6 +44,16 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
 
   override fun getName(): String = "PinnedGateway"
 
+  private val tunnels = ConnectTunnel(context)
+
+  @ReactMethod
+  fun openTunnel(handle: String, desktop: String, capability: String, promise: Promise) {
+    tunnels.open(handle, desktop, capability, promise)
+  }
+
+  @ReactMethod
+  fun closeTunnel(handle: String) { tunnels.close(handle) }
+
   @ReactMethod
   fun postJson(options: ReadableMap, promise: Promise) {
     try {
@@ -173,6 +183,7 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
       val record = sockets[connectionId]
       val state = Arguments.createMap()
       state.putBoolean("connected", !invalidated && record?.connected == true)
+      tunnels.path(connectionId)?.let { state.putString("path", it) }
       state.putDouble("queuedBytes", record?.socket?.queueSize()?.toDouble() ?: 0.0)
       promise.resolve(state)
     }
@@ -203,6 +214,7 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
       .connectTimeout(12, TimeUnit.SECONDS)
       .readTimeout(if (webSocket) 0 else 20, TimeUnit.SECONDS)
 
+    if (URI(endpoint).host == "127.0.0.1") builder.proxy(java.net.Proxy.NO_PROXY)
     if (webSocket) {
       // A WebSocket may be legitimately silent between E2EE RPCs. Do not turn
       // normal idle time into a disconnect; transport ping owns liveness.
@@ -330,6 +342,7 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
       sockets.values.forEach { it.uploads.close(); it.session.close(); it.writer.close(); it.socket.cancel() }
       sockets.clear()
     }
+    tunnels.invalidate()
     super.invalidate()
   }
 
