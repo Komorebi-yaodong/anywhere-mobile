@@ -34,9 +34,10 @@ export type GatewayEvent = {
   failureCode?: string;
 };
 
-export type GatewayState = {connected: boolean; queuedBytes: number; path?: 'direct' | 'relay'};
+export type GatewayState = {connected: boolean; queuedBytes: number; path?: 'direct'};
 
 type PinnedGatewayModule = {
+  localPrefixes?(): Promise<string[]>;
   openTunnel?(handle: string, desktop: string, capability: string): Promise<string>;
   closeTunnel?(handle: string): void;
 
@@ -92,6 +93,7 @@ function normalizeTls(options: TransportTlsOptions): TransportTlsOptions {
 }
 
 export const PinnedGateway = {
+  localPrefixes: () => nativeModule.localPrefixes?.() ?? Promise.resolve([]),
   async openTunnel(handle: string, desktop: string, capability: string): Promise<string> {
     if (!nativeModule.openTunnel) throw new Error('CONNECT_UNAVAILABLE');
     const url = await nativeModule.openTunnel(handle, desktop, capability);

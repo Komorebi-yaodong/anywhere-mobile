@@ -14,7 +14,7 @@ final class ConnectTunnel {
   private var connection: IrohLib.Connection?
   private var closed = false
   private var ready = false
-  private let relay = "https://pp.141277.xyz/"
+  private let directory = "https://pp.141277.xyz/v2/info"
   private let resolve: RCTPromiseResolveBlock
   private let reject: RCTPromiseRejectBlock
 
@@ -32,30 +32,28 @@ final class ConnectTunnel {
       do {
         let key = IrohLib.SecretKey.generate()
         let peer = key.public().toBytes().hexString
-        let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
-        let message = Data("Anywhere Connect v1\npp.141277.xyz\n\(peer)\n\(timestamp)".utf8)
-        var request = URLRequest(url: URL(string: relay + "v1/register")!, timeoutInterval: 7)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["id": peer, "timestamp": timestamp,
-          "signature": key.sign(message: message).toBytes().hexString])
+        let request = URLRequest(url: URL(string: directory)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         let (body, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, body == Data("true".utf8) else { throw URLError(.cannotConnectToHost) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let info = try JSONSerialization.jsonObject(with: body) as? [String: String],
+              let id = info["id"], let host = info["address"] else { throw URLError(.badServerResponse) }
+        let directoryAddress = EndpointAddr(id: try EndpointId.fromString(s: id), relayUrl: nil, addresses: [host])
         let base64 = capability.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         guard let secret = Data(base64Encoded: base64 + "="), secret.count == 32 else { throw URLError(.badURL) }
         let proof = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect tunnel v1\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
         let builder = EndpointBuilder()
         builder.applyMinimal()
         try builder.secretKey(bytes: key.toBytes())
-        let relays = RelayMap.empty()
-        try relays.insert(config: RelayConfig(url: relay, quicPort: 7842))
-        builder.relayMode(mode: .custom(map: relays))
-        let address = EndpointAddr(id: try EndpointId.fromString(s: desktop), relayUrl: relay, addresses: [])
+        builder.relayMode(mode: .disabled())
         let endpoint = try await builder.bind()
         queue.async {
           if self.closed { Task { try? await endpoint.close() } } else { self.endpoint = endpoint }
         }
+        let invitation = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect meet v2\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
+        let addressKey = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect addresses v2\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
+        let address = try await Self.discover(endpoint, directoryAddress, EndpointId.fromString(s: desktop), invitation, addressKey)
         let connection = try await endpoint.connect(addr: address, alpn: Data("anywhere/remote/2".utf8))
+        guard connection.paths().contains(where: { $0.isSelected && $0.isIp }) else { throw URLError(.cannotConnectToHost) }
         let stream = try await connection.openBi()
         let sender = stream.send()
         try await sender.writeAll(buf: proof)
@@ -87,6 +85,32 @@ final class ConnectTunnel {
     }
   }
 
+  private static func discover(_ endpoint: IrohLib.Endpoint, _ directory: EndpointAddr,
+                               _ desktop: EndpointId, _ invitation: Data, _ addressKey: Data) async throws -> EndpointAddr {
+    let control = try await endpoint.connect(addr: directory, alpn: Data("anywhere/meet/2".utf8))
+    defer { try? control.close(errorCode: 0, reason: Data()) }
+    let stream = try await control.openBi()
+    try await stream.send().writeAll(buf: Data([2]) + desktop.toBytes() + invitation)
+    let reply = try await stream.recv().readExact(size: 86)
+    let box = try AES.GCM.SealedBox(combined: Data(reply.dropFirst(6)))
+    let local = try AES.GCM.open(box, using: SymmetricKey(data: addressKey))
+    var addresses: [String] = []
+    func add(_ bytes: Data, _ offset: Int, _ size: Int) {
+      let end = offset + size
+      let port = Int(bytes[end]) * 256 + Int(bytes[end + 1])
+      guard port > 0 else { return }
+      let raw = bytes.subdata(in: offset..<end)
+      if size == 4, let host = IPv4Address(raw) { addresses.append("\(host):\(port)") }
+      if size == 16, let host = IPv6Address(raw) { addresses.append("[\(host)]:\(port)") }
+    }
+    add(reply, 0, 4)
+    add(local, 0, 4)
+    add(local, 6, 4)
+    add(local, 12, 16)
+    add(local, 30, 16)
+    return EndpointAddr(id: desktop, relayUrl: nil, addresses: addresses)
+  }
+
   private func upload(_ socket: NWConnection, _ sender: IrohLib.SendStream) {
     socket.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, done, error in
       guard let self, error == nil else { self?.close(); return }
@@ -115,7 +139,7 @@ final class ConnectTunnel {
   func path() -> String? {
     queue.sync {
       guard let current = connection?.paths().first(where: { $0.isSelected }) else { return nil }
-      return current.isRelay ? "relay" : (current.isIp ? "direct" : nil)
+      return current.isIp ? "direct" : nil
     }
   }
 
@@ -124,7 +148,7 @@ final class ConnectTunnel {
   private func stop() {
     guard !closed else { return }
     closed = true
-    if !ready { reject("CONNECT_UNAVAILABLE", "智能连接暂不可用", nil) }
+    if !ready { reject("CONNECT_UNAVAILABLE", "请确认电脑在线后重试", nil) }
     listener?.cancel()
     socket?.cancel()
     if let endpoint { Task { try? await endpoint.close() } }

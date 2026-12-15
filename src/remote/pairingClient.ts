@@ -1,4 +1,4 @@
-import {openRoute} from './smartConnect';
+import {openRoute, preferNearby} from './smartConnect';
 import {inferTlsMode, smartEndpoint, orderedPairedEndpoints, type PairingPayload, type PairedDesktop} from '../domain/pairing';
 import {PinnedGateway, TransportTlsOptions} from '../native/PinnedGateway';
 import {
@@ -170,7 +170,7 @@ export async function pairDesktop({
     pairingCode,
     device,
   });
-  const candidates = orderedPairedEndpoints(payload);
+  const candidates = await preferNearby(orderedPairedEndpoints(payload), payload.connectId);
   let selectedPayload = payload;
   let startResponse: PairingStartResponse | undefined;
   for (let index = 0; index < candidates.length; index++) {

@@ -4,7 +4,7 @@ import {saveDesktopCredential} from '../src/services/secureStore';
 import {parsePairingPayload} from '../src/domain/pairing';
 import {completeDevicePairing} from '../src/remote/pairing';
 
-jest.mock('../src/native/PinnedGateway', () => ({PinnedGateway: {postJson: jest.fn(), openTunnel: jest.fn(), closeTunnel: jest.fn()}}));
+jest.mock('../src/native/PinnedGateway', () => ({PinnedGateway: {localPrefixes: jest.fn(async () => []), postJson: jest.fn(), openTunnel: jest.fn(), closeTunnel: jest.fn()}}));
 jest.mock('../src/services/secureStore', () => ({
   loadOrCreateDeviceIdentity: jest.fn(async () => ({deviceId: 'device-lan-fixture-0001', publicKey: 'synthetic-device-key', privateKey: 'synthetic-private'})),
   saveDesktopCredential: jest.fn(async () => {}),
@@ -35,6 +35,16 @@ function response(stage: 'start' | 'confirm', override = {}) {
 const post = jest.mocked(PinnedGateway.postJson);
 const unreachable = () => Object.assign(new Error('failed to connect to /192.168.56.1 (port 17860) after 12000ms'), {code: 'HTTPS_REQUEST_FAILED'});
 beforeEach(() => {jest.clearAllMocks(); jest.mocked(completeDevicePairing).mockImplementation(() => ({rootSecret: 'synthetic-secret', deviceProof: 'synthetic-proof', transcriptHash: 'fixture'}));});
+
+it('uses an already-paired nearby LAN endpoint before contacting the meeting service', async () => {
+  jest.mocked(PinnedGateway.localPrefixes).mockResolvedValueOnce(['192.168.77.']);
+  post.mockResolvedValueOnce(response('start')).mockResolvedValueOnce(response('confirm'));
+  const qr = parsePairingPayload(JSON.stringify({...payload(), p: 'ac'.repeat(32)}));
+  const result = await pairDesktop({payload: qr, pairingCode: '123456', deviceInfo: info});
+  expect(result.endpoint).toBe(lan);
+  expect(result.connectId).toBe(qr.connectId);
+  expect(PinnedGateway.openTunnel).not.toHaveBeenCalled();
+});
 
 it('pairs through pinned smart routes without persisting loopback ports', async () => {
   const p = payload();

@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import React
 import Security
@@ -113,11 +114,30 @@ final class PinnedGateway: RCTEventEmitter, URLSessionDelegate, URLSessionWebSoc
   @objc(openTunnel:desktop:capability:resolver:rejecter:)
   func openTunnel(_ handle: String, desktop: String, capability: String,
                   resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    reject("CONNECT_UNAVAILABLE", "智能连接暂不可用", nil)
+    reject("CONNECT_UNAVAILABLE", "请连接同一 Wi-Fi 后重试", nil)
   }
   @objc(closeTunnel:)
   func closeTunnel(_ handle: String) {}
   #endif
+
+  @objc(localPrefixes:rejecter:)
+  func localPrefixes(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    var first: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&first) == 0, let first else { resolve([]); return }
+    defer { freeifaddrs(first) }
+    var prefixes = [String]()
+    var current: UnsafeMutablePointer<ifaddrs>? = first
+    while let item = current {
+      current = item.pointee.ifa_next
+      guard let address = item.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+            String(cString: item.pointee.ifa_name).hasPrefix("en") else { continue }
+      var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      if getnameinfo(address, socklen_t(address.pointee.sa_len), &buffer, socklen_t(NI_MAXHOST), nil, 0, NI_NUMERICHOST) == 0 {
+        prefixes.append(String(cString: buffer).split(separator: ".").prefix(3).joined(separator: ".") + ".")
+      }
+    }
+    resolve(prefixes)
+  }
 
   private let stateLock = NSLock()
   private var sessionPolicies: [ObjectIdentifier: TLSPolicy] = [:]

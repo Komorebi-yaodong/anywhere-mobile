@@ -143,11 +143,8 @@ function AppContent() {
   const parseRaw = () => {
     try {
       presentCandidate(parsePairingPayload(rawPayload));
-    } catch (error) {
-      Alert.alert(
-        '无法解析二维码内容',
-        error instanceof Error ? error.message : '请检查二维码内容。',
-      );
+    } catch {
+      Alert.alert('请粘贴电脑上最新的配对码');
     }
   };
 
@@ -159,14 +156,10 @@ function AppContent() {
       setCandidate(null);
       setRawPayload('');
       setPairingCode('');
-      Alert.alert('配对成功', '正在连接你的 Anywhere。');
     } catch (error) {
-      Alert.alert(
-        '配对失败',
-        error instanceof Error
-          ? error.message
-          : '请确认验证码后重试。',
-      );
+      const code = (error as {code?: string})?.code ?? '';
+      Alert.alert(code.includes('expired') ? '请刷新电脑上的二维码' :
+        /proof|code_invalid|pairing_invalid/.test(code) ? '请核对 6 位验证码' : '请确认电脑在线后重试');
     } finally {
       setIsPairing(false);
     }
@@ -175,7 +168,7 @@ function AppContent() {
   const removeDesktop = (desktop: PairedDesktop) => {
     Alert.alert(
       '移除此桌面？',
-      `将断开“${desktop.name}”并移除本机保存的连接信息。桌面端的设备记录仍可由桌面用户撤销。`, 
+      `从这台手机移除“${desktop.name}”？`,
       [
         { text: '取消', style: 'cancel' },
         {
@@ -243,8 +236,7 @@ function AppContent() {
           {desktops.length === 0 ? (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
-                尚未配对桌面。请先在 Desktop 明确开启
-                Remote，再扫描两分钟内有效的二维码。
+                在电脑上打开「手机远程」，扫码连接
               </Text>
             </View>
           ) : (
@@ -279,7 +271,7 @@ function AppContent() {
                     </View>
                     <View style={styles.desktopMetaLine}>
                       <Text style={styles.desktopStatus}>
-                        {desktop.status}{canEnter && desktop.path ? (desktop.path === 'direct' ? ' · 直连' : ' · 加密中继') : ''}
+                        {desktop.status}{canEnter && desktop.path === 'direct' ? ' · 直连' : ''}
                       </Text>
                       <Pressable onPress={event => { event?.stopPropagation(); removeDesktop(desktop); }}>
                         <Text style={styles.removeText}>移除</Text>
@@ -315,7 +307,7 @@ function AppContent() {
         >
           <KeyboardSheet>
             <Text style={styles.modalTitle}>连接名称</Text>
-            <Text style={styles.confirmText}>此名称仅保存在本机，用于区分已配对的桌面。</Text>
+
             <TextInput
               value={nextDesktopName}
               onChangeText={setNextDesktopName}
@@ -336,7 +328,7 @@ function AppContent() {
                     setRenamingDesktop(null);
                     setNextDesktopName('');
                   })
-                  .catch(error => Alert.alert('无法修改名称', String(error)));
+                  .catch(() => Alert.alert('请重新输入名称'));
               }}
             >
               <Text style={styles.primaryText}>保存</Text>
@@ -358,12 +350,9 @@ function AppContent() {
               setRawPayload(value);
               try {
                 presentCandidate(parsePairingPayload(value));
-              } catch (error) {
+              } catch {
                 setShowScanner(false);
-                Alert.alert(
-                  '二维码无法使用',
-                  error instanceof Error ? error.message : '请重新生成二维码。',
-                );
+                Alert.alert('请扫描电脑上最新的二维码');
               }
             }}
             onCancel={() => setShowScanner(false)}
@@ -383,7 +372,7 @@ function AppContent() {
               onChangeText={setRawPayload}
               multiline
               style={[styles.input, styles.multiline]}
-              placeholder="Desktop 二维码中的 JSON"
+              placeholder="粘贴电脑上复制的配对信息"
               placeholderTextColor="#8290a7"
               autoCapitalize="none"
               autoCorrect={false}
@@ -505,13 +494,10 @@ function PairingConfirmation({
       <View style={[styles.modalBackdrop, styles.confirmBackdrop]}>
         <View style={styles.confirmSheet}>
           <Text style={styles.modalTitle}>连接验证</Text>
-          <Text style={styles.confirmText}>
-            输入电脑上显示的 6 位验证码。
-          </Text>
           <Text numberOfLines={2} style={styles.deviceName}>
             {candidate?.desktopName || '远程桌面'}
           </Text>
-          <Text style={styles.confirmLabel}>六位验证码</Text>
+          <Text style={styles.confirmLabel}>电脑上的 6 位验证码</Text>
           <TextInput
             value={pairingCode}
             onChangeText={onCodeChange}
@@ -684,7 +670,6 @@ const baseStyles = StyleSheet.create({
     marginBottom: 6,
   },
 
-  confirmText: { color: '#504B43', lineHeight: 21 },
   confirmLabel: { color: '#79746C', fontWeight: '600', marginTop: 17 },
   confirmValue: { color: '#292724', marginTop: 5, lineHeight: 20 },
   row: { gap: 8 },

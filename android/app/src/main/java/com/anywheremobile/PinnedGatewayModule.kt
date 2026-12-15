@@ -47,6 +47,21 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
   private val tunnels = ConnectTunnel(context)
 
   @ReactMethod
+  fun localPrefixes(promise: Promise) {
+    val prefixes = Arguments.createArray()
+    runCatching {
+      val networks = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+      val link = networks.getLinkProperties(networks.activeNetwork)
+      for (address in link?.linkAddresses.orEmpty()) {
+        if (address.address is java.net.Inet4Address) {
+          address.address.hostAddress?.let { prefixes.pushString(it.substringBeforeLast('.') + ".") }
+        }
+      }
+    }
+    promise.resolve(prefixes)
+  }
+
+  @ReactMethod
   fun openTunnel(handle: String, desktop: String, capability: String, promise: Promise) {
     tunnels.open(handle, desktop, capability, promise)
   }

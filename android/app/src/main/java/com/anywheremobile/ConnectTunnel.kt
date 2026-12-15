@@ -8,20 +8,18 @@ import computer.iroh.EndpointBuilder
 import computer.iroh.EndpointId
 import computer.iroh.IrohAndroid
 import computer.iroh.RelayMode
-import computer.iroh.RelayMap
-import computer.iroh.RelayConfig
 import computer.iroh.SecretKey
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.*
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 
@@ -32,19 +30,43 @@ internal class ConnectTunnel(private val context: Context) {
   private val listeners = ConcurrentHashMap<String, ServerSocket>()
   private val connections = ConcurrentHashMap<String, computer.iroh.Connection>()
   private val sockets = ConcurrentHashMap<String, Socket>()
-  private val relay = "https://pp.141277.xyz/"
+  private val directory = "https://pp.141277.xyz/v2/info"
   private val http by lazy {
     OkHttpClient.Builder().followRedirects(false).callTimeout(7, java.util.concurrent.TimeUnit.SECONDS).build()
   }
 
-  private fun register(key: SecretKey, id: String) {
-    val now = System.currentTimeMillis()
-    val message = "Anywhere Connect v1\npp.141277.xyz\n$id\n$now"
-    val signature = key.sign(message.toByteArray()).toBytes().toByteString().hex()
-    val body = JSONObject().put("id", id).put("timestamp", now).put("signature", signature)
-    val request = Request.Builder().url(relay + "v1/register")
-      .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-    http.newCall(request).execute().use { check(it.isSuccessful && it.body?.string() == "true") }
+  private fun meetingAddress(): EndpointAddr {
+    val request = Request.Builder().url(directory).build()
+    return http.newCall(request).execute().use { response ->
+      check(response.isSuccessful)
+      val info = JSONObject(checkNotNull(response.body).string())
+      EndpointAddr(EndpointId.fromString(info.getString("id")), null, listOf(info.getString("address")))
+    }
+  }
+
+  private suspend fun discover(endpoint: computer.iroh.Endpoint, desktop: EndpointId, proof: ByteArray, addressKey: ByteArray): EndpointAddr {
+    val meeting = endpoint.connect(meetingAddress(), "anywhere/meet/2".toByteArray())
+    try {
+      val stream = meeting.openBi()
+      stream.send().writeAll(byteArrayOf(2) + desktop.toBytes() + proof)
+      val reply = stream.recv().readExact(86u)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(addressKey, "AES"), GCMParameterSpec(128, reply, 6, 12))
+      val local = cipher.doFinal(reply, 18, 68)
+      val addresses = mutableSetOf<String>()
+      fun add(bytes: ByteArray, offset: Int, size: Int) {
+        val port = java.nio.ByteBuffer.wrap(bytes, offset + size, 2).short.toInt() and 65535
+        if (port == 0) return
+        val ip = InetAddress.getByAddress(bytes.copyOfRange(offset, offset + size)).hostAddress
+        addresses.add(if (size == 4) "$ip:$port" else "[$ip]:$port")
+      }
+      add(reply, 0, 4)
+      add(local, 0, 4)
+      add(local, 6, 4)
+      add(local, 12, 16)
+      add(local, 30, 16)
+      return EndpointAddr(desktop, null, addresses.toList())
+    } finally { meeting.close(0, byteArrayOf()) }
   }
 
   fun open(handle: String, desktop: String, capability: String, promise: Promise) {
@@ -57,19 +79,19 @@ internal class ConnectTunnel(private val context: Context) {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(Base64.decode(capability, Base64.URL_SAFE or Base64.NO_WRAP), "HmacSHA256"))
         val proof = mac.doFinal("Anywhere Connect tunnel v1\n$desktop\n$peer".toByteArray())
-        val endpoint = withTimeout(10000) {
-          register(key, peer)
-          EndpointBuilder().apply {
-            applyMinimal()
-            secretKey(key.toBytes())
-            val relays = RelayMap.empty()
-            relays.insert(RelayConfig(relay, 7842u))
-            relayMode(RelayMode.custom(relays))
-          }.bind()
-        }
+        val invitation = mac.doFinal("Anywhere Connect meet v2\n$desktop\n$peer".toByteArray())
+        val addressKey = mac.doFinal("Anywhere Connect addresses v2\n$desktop\n$peer".toByteArray())
+        val endpoint = EndpointBuilder().apply {
+          applyMinimal()
+          secretKey(key.toBytes())
+          relayMode(RelayMode.disabled())
+        }.bind()
         try {
-          val address = EndpointAddr(EndpointId.fromString(desktop), relay, emptyList())
-          val connection = withTimeout(10000) { endpoint.connect(address, "anywhere/remote/2".toByteArray()) }
+          val connection = withTimeout(9500) {
+            val address = discover(endpoint, EndpointId.fromString(desktop), invitation, addressKey)
+            endpoint.connect(address, "anywhere/remote/2".toByteArray())
+          }
+          check(connection.paths().any { it.isSelected && it.isIp })
           connections[handle] = connection
           val listener = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
           listener.soTimeout = 15000
@@ -90,7 +112,7 @@ internal class ConnectTunnel(private val context: Context) {
           withContext(NonCancellable) { endpoint.shutdown() }
         }
       } catch (error: Throwable) {
-        if (!ready) promise.reject("CONNECT_UNAVAILABLE", "智能连接暂不可用")
+        if (!ready) promise.reject("CONNECT_UNAVAILABLE", "请确认电脑在线后重试")
       }
     }
     jobs.put(handle, job)?.cancel()
@@ -129,7 +151,7 @@ internal class ConnectTunnel(private val context: Context) {
 
   fun path(handle: String): String? {
     val current = connections[handle]?.paths()?.firstOrNull { it.isSelected } ?: return null
-    return if (current.isRelay) "relay" else if (current.isIp) "direct" else null
+    return if (current.isIp) "direct" else null
   }
 
   fun close(handle: String) {

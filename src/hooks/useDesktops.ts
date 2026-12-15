@@ -18,6 +18,7 @@ import {RemoteClient, RemoteEventMessage} from '../remote/client';
 import {createEndpointHealth} from '../remote/endpointHealth';
 import {describeConnectionFailure, reconnectDelayMs, stableConnectionMs} from '../remote/connectionDiagnostics';
 import {pairDesktop} from '../remote/pairingClient';
+import {preferNearby} from '../remote/smartConnect';
 import {clearConversationPreviews, registerConversationPreviews} from '../services/conversationPreviewCache';
 import {forgetConversationMediaDesktop, registerConversationMediaDesktop} from '../services/conversationMediaCache';
 import {isAvatarCacheValid} from '../services/avatarResourceCache';
@@ -34,7 +35,7 @@ export type DesktopRuntime = PairedDesktop & {
   detail?: string;
   connectionGeneration?: number;
   reconnectFailed?: boolean;
-  path?: 'direct' | 'relay';
+  path?: 'direct';
 };
 
 
@@ -202,7 +203,8 @@ export function useDesktops() {
           });
           return;
         }
-        const candidates = endpointHealth.current.order(desktop.id, orderedPairedEndpoints(desktop));
+        const ranked = endpointHealth.current.order(desktop.id, orderedPairedEndpoints(desktop));
+        const candidates = await preferNearby(ranked, desktop.connectId);
         let lastError: unknown = null;
         for (const endpoint of candidates) {
           if (connectGenerations.current.get(desktop.id) !== generation || appState.current !== 'active') return;
@@ -290,7 +292,7 @@ export function useDesktops() {
         if (connectGenerations.current.get(desktop.id) === generation) {
           update(desktop.id, {
             status: '离线',
-            detail: '所有已配对连接地址均不可用，正在重连。',
+            detail: '正在重新连接…',
             reconnectFailed: (retryCount.current.get(desktop.id) ?? 0) >= 2,
           });
           scheduleReconnect(desktop);
