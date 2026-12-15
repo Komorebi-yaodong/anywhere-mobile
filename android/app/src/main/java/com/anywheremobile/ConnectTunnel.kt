@@ -1,7 +1,6 @@
 package com.anywheremobile
 
 import android.content.Context
-import android.util.Log
 import android.util.Base64
 import com.facebook.react.bridge.Promise
 import computer.iroh.EndpointAddr
@@ -27,14 +26,6 @@ import org.json.JSONObject
 
 /** One ephemeral peer per route. The TLS client still verifies the Desktop leaf and loopback SAN. */
 internal class ConnectTunnel(private val context: Context) {
-  private fun diag(event: String, detail: String = "") {
-    try { Log.i("AnywhereConnect", if (detail.isEmpty()) event else "$event $detail") } catch (_: Throwable) {}
-  }
-  private fun errorKind(error: Throwable): String = when (error) {
-    is TimeoutCancellationException -> "timeout"
-    is CancellationException -> "cancelled"
-    else -> error.javaClass.simpleName.ifEmpty { "error" }.take(48)
-  }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val jobs = ConcurrentHashMap<String, Job>()
   private val listeners = ConcurrentHashMap<String, ServerSocket>()
@@ -104,8 +95,6 @@ internal class ConnectTunnel(private val context: Context) {
   private suspend fun discover(endpoint: computer.iroh.Endpoint, directory: EndpointAddr, desktop: EndpointId, proof: ByteArray, addressKey: ByteArray): EndpointAddr {
     val deadline = System.nanoTime() + 5_000_000_000L
     val candidates = sealedCandidates(endpoint, addressKey)
-    diag("own_candidates", "bytes=${candidates.size}")
-    var waits = 0
     while (true) {
       val meeting = endpoint.connect(directory, "anywhere/meet/3".toByteArray())
       try {
@@ -113,7 +102,6 @@ internal class ConnectTunnel(private val context: Context) {
         stream.send().writeAll(byteArrayOf(2) + desktop.toBytes() + proof + candidates)
         val status = stream.recv().readExact(1u)[0]
         if (status == 0.toByte()) {
-          if (waits++ == 0) diag("meeting_wait")
           if (System.nanoTime() >= deadline) throw IllegalStateException("meeting_wait")
           delay(200)
           continue
@@ -139,8 +127,6 @@ internal class ConnectTunnel(private val context: Context) {
         add(local, 6, 4)
         add(local, 12, 16)
         add(local, 30, 16)
-        val v4 = addresses.count { !it.startsWith("[") }
-        diag("meeting_ready", "v4=$v4 v6=${addresses.size - v4}")
         return EndpointAddr(desktop, null, addresses.toList())
       } finally { meeting.close(0, byteArrayOf()) }
     }
@@ -149,9 +135,7 @@ internal class ConnectTunnel(private val context: Context) {
   fun open(handle: String, desktop: String, capability: String, promise: Promise) {
     val job = scope.launch(start = CoroutineStart.LAZY) {
       var ready = false
-      var stage = "init"
       try {
-        diag("open_start")
         IrohAndroid.installAndroidContext(context.applicationContext)
         val key = SecretKey.generate()
         val peer = key.`public`().toBytes().toByteString().hex()
@@ -167,16 +151,13 @@ internal class ConnectTunnel(private val context: Context) {
           relayMode(RelayMode.disabled())
         }.bind()
         try {
-          stage = "directory"
           val directoryAddress = withTimeout(7000) { meetingAddress() }
-          diag("directory_ok")
           val knock = launch {
             while (isActive) {
               val incoming = endpoint.acceptNext() ?: break
               try {
                 val accepted = incoming.accept()
                 val conn = accepted.connect()
-                diag("knock_accepted")
                 conn.close(0, byteArrayOf())
               } catch (_: Throwable) {
                 try { incoming.refuse() } catch (_: Throwable) {}
@@ -185,20 +166,13 @@ internal class ConnectTunnel(private val context: Context) {
           }
           val connection = try {
             withTimeout(12000) {
-              stage = "discover"
               val address = discover(endpoint, directoryAddress, EndpointId.fromString(desktop), invitation, addressKey)
-              stage = "direct"
-              diag("direct_start")
               endpoint.connect(address, "anywhere/remote/2".toByteArray())
             }
           } finally {
             knock.cancel()
           }
-          diag("direct_connected")
-          stage = "path_check"
           check(connection.paths().any { it.isSelected && it.isIp })
-          diag("direct_path_ip")
-          stage = "loopback"
           connections[handle] = connection
           val listener = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
           listener.soTimeout = 15000
@@ -206,15 +180,11 @@ internal class ConnectTunnel(private val context: Context) {
           listener.use {
             ensureActive()
             ready = true
-            diag("loopback_ready")
             promise.resolve("https://127.0.0.1:${listener.localPort}")
             val socket = listener.accept()
             listener.close()
             sockets[handle] = socket
-            stage = "bridge"
-            diag("bridge_start")
             socket.use { bridge(it, connection.openBi(), proof) }
-            diag("bridge_closed")
           }
         } finally {
           connections.remove(handle)
@@ -223,7 +193,6 @@ internal class ConnectTunnel(private val context: Context) {
           withContext(NonCancellable) { endpoint.shutdown() }
         }
       } catch (error: Throwable) {
-        diag(if (ready) "bridge_failed" else "open_failed", "stage=$stage kind=${errorKind(error)}")
         if (!ready) promise.reject("CONNECT_UNAVAILABLE", "请稍后重试")
       }
     }

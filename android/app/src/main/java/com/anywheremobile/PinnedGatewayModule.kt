@@ -3,7 +3,6 @@ package com.anywheremobile
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -74,9 +73,6 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
   }
 
   private val tunnels = ConnectTunnel(context)
-  private fun diag(event: String, detail: String = "") {
-    try { Log.i("AnywhereConnect", if (detail.isEmpty()) event else "$event $detail") } catch (_: Throwable) {}
-  }
 
   @ReactMethod
   fun localPrefixes(promise: Promise) {
@@ -107,8 +103,6 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
       val endpoint = requireEndpoint(options)
       val path = requirePath(options)
       val bodyText = requireRawString(options, "body")
-      val loopback = runCatching { URI(endpoint).host == "127.0.0.1" }.getOrDefault(false)
-      if (loopback) diag("http_start")
       val client = transportClient(options, endpoint)
       val request = Request.Builder()
         .url(buildHttpsUrl(endpoint, path))
@@ -119,7 +113,6 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
         try {
           client.newCall(request).execute().use { response ->
             val responseText = readLimitedBody(response)
-            if (loopback) diag("http_ok", "status=${response.code}")
             val result = Arguments.createMap().apply {
               putInt("status", response.code)
               putString("body", responseText)
@@ -127,7 +120,6 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
             promise.resolve(result)
           }
         } catch (error: Exception) {
-          if (loopback) diag("http_failed", "kind=${error.javaClass.simpleName.ifEmpty { "error" }.take(48)}")
           promise.reject("HTTPS_REQUEST_FAILED", safeError(error), error)
         }
       }.start()
