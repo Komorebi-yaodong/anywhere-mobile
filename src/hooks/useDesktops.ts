@@ -42,6 +42,7 @@ export type DesktopRuntime = PairedDesktop & {
 
 
 const pingEveryMs = 20_000;
+let lastKnownDesktops: DesktopRuntime[] = [];
 
 function deviceModel(): string {
   const constants = Platform.constants as {Brand?: unknown; Model?: unknown};
@@ -56,7 +57,8 @@ function defaultDeviceName(): string {
 }
 
 export function useDesktops() {
-  const [desktops, setDesktops] = useState<DesktopRuntime[]>([]);
+  const [desktops, setDesktops] = useState<DesktopRuntime[]>(() => lastKnownDesktops);
+  const [desktopsLoaded, setDesktopsLoaded] = useState(false);
   const desktopsRef = useRef<DesktopRuntime[]>([]);
   const clients = useRef(new Map<string, RemoteClient>());
 
@@ -78,6 +80,7 @@ export function useDesktops() {
 
   const replaceDesktops = useCallback((next: DesktopRuntime[]) => {
     desktopsRef.current = next;
+    lastKnownDesktops = next;
     setDesktops(next);
   }, []);
 
@@ -440,6 +443,7 @@ export function useDesktops() {
           status: '离线' as const,
         }));
         replaceDesktops(runtime);
+        setDesktopsLoaded(true);
         for (const desktop of fresh) {
           connectRef.current(desktop).catch(() => undefined);
         }
@@ -447,6 +451,7 @@ export function useDesktops() {
       .catch(error => {
         if (!disposed) {
           replaceDesktops([]);
+          setDesktopsLoaded(true);
           console.warn(
             'Remote v2 desktop index unavailable:',
             error instanceof Error ? error.name : 'unknown',
@@ -601,6 +606,7 @@ export function useDesktops() {
 
   return {
     desktops,
+    desktopsLoaded,
     pair,
     rename,
     updateProfile,

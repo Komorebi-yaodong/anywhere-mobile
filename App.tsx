@@ -1,5 +1,5 @@
 import {readSettings} from './src/services/settingsCache';
-import {TextInput} from './src/components/ThemedNative';
+import {TextInput, ActivityIndicator} from './src/components/ThemedNative';
 import {useEffect, useRef, useState} from 'react';
 import {
   Alert,
@@ -47,6 +47,7 @@ function AppContent() {
   const [showAppearance, setShowAppearance] = useState(false);
   const {
     desktops,
+    desktopsLoaded = true,
     pair,
     rename,
     updateProfile,
@@ -233,7 +234,11 @@ function AppContent() {
           </View>
 
           <Text style={styles.sectionTitle}>我的桌面</Text>
-          {desktops.length === 0 ? (
+          {!desktopsLoaded && desktops.length === 0 ? (
+            <View style={[styles.empty, styles.emptyLoading]}>
+              <ActivityIndicator />
+            </View>
+          ) : desktops.length === 0 ? (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
                 在电脑上打开「手机远程」，扫码连接
@@ -577,6 +582,7 @@ const baseStyles = StyleSheet.create({
     marginBottom: 12,
   },
   empty: { padding: 20, backgroundColor: '#F2F0E9', borderRadius: 20 },
+  emptyLoading: { alignItems: 'center', justifyContent: 'center', minHeight: 76 },
   emptyText: { color: '#79746C', lineHeight: 21 },
   desktopCard: {
     minHeight: 86,
