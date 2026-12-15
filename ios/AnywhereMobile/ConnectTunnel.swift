@@ -45,11 +45,12 @@ final class ConnectTunnel {
         let builder = EndpointBuilder()
         builder.applyMinimal()
         try builder.secretKey(bytes: key.toBytes())
+        builder.alpns(alpns: [Data("anywhere/knock/2".utf8)])
         builder.relayMode(mode: .disabled())
         let endpoint = try await builder.bind()
         let knock = Task {
           while !Task.isCancelled {
-            guard let incoming = try? await endpoint.acceptNext() else { break }
+            guard let incoming = await endpoint.acceptNext() else { break }
             do {
               let accepted = try await incoming.accept()
               let conn = try await accepted.connect()
@@ -72,6 +73,7 @@ final class ConnectTunnel {
         let addressKey = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect addresses v2\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
         let address = try await Self.discover(endpoint, directoryAddress, EndpointId.fromString(s: desktop), invitation, addressKey)
         let connection = try await endpoint.connect(addr: address, alpn: Data("anywhere/remote/2".utf8))
+        knock.cancel()
         guard connection.paths().contains(where: { $0.isSelected && $0.isIp }) else { throw URLError(.cannotConnectToHost) }
         let stream = try await connection.openBi()
         let sender = stream.send()

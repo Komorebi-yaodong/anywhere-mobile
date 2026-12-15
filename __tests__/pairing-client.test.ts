@@ -61,6 +61,16 @@ it('pairs through pinned smart routes without persisting loopback ports', async 
   expect(PinnedGateway.closeTunnel).toHaveBeenCalledTimes(2);
 });
 
+it('falls back from an unreachable direct route to the configured tunnel for both pairing steps', async () => {
+  const qr = parsePairingPayload(JSON.stringify({...payload([tunnel, lan]), endpoint: tunnel, p: 'ac'.repeat(32)}));
+  jest.mocked(PinnedGateway.openTunnel).mockRejectedValueOnce(Object.assign(new Error('offline'), {code: 'CONNECT_UNAVAILABLE'}));
+  post.mockResolvedValueOnce(response('start')).mockResolvedValueOnce(response('confirm'));
+  const result = await pairDesktop({payload: qr, pairingCode: '123456', deviceInfo: info});
+  expect(PinnedGateway.openTunnel).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.map(([options]) => [options.endpoint, options.tlsMode])).toEqual([[tunnel, 'system'], [tunnel, 'system']]);
+  expect(result).toMatchObject({endpoint: tunnel, connectId: qr.connectId});
+});
+
 it('falls back from unreachable first QR address, confirms and persists only on the selected LAN address', async () => {
   post.mockRejectedValueOnce(unreachable()).mockResolvedValueOnce(response('start')).mockResolvedValueOnce(response('confirm'));
   const desktop = await pairDesktop({payload: payload(), pairingCode: '123456', deviceInfo: info});

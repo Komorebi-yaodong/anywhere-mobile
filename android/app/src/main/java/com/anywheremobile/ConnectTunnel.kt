@@ -98,6 +98,7 @@ internal class ConnectTunnel(private val context: Context) {
         val endpoint = EndpointBuilder().apply {
           applyMinimal()
           secretKey(key.toBytes())
+          alpns(listOf("anywhere/knock/2".toByteArray()))
           relayMode(RelayMode.disabled())
         }.bind()
         try {
@@ -119,11 +120,9 @@ internal class ConnectTunnel(private val context: Context) {
               val address = discover(endpoint, directoryAddress, EndpointId.fromString(desktop), invitation, addressKey)
               endpoint.connect(address, "anywhere/remote/2".toByteArray())
             }
-          } catch (error: Throwable) {
+          } finally {
             knock.cancel()
-            throw error
           }
-          knock.cancel()
           check(connection.paths().any { it.isSelected && it.isIp })
           connections[handle] = connection
           val listener = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
