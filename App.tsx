@@ -611,7 +611,7 @@ const baseStyles = StyleSheet.create({
     gap: 8,
   },
   desktopInfo: {flex: 1, minWidth: 0, gap: 8},
-  desktopActions: {alignItems: 'center', gap: 4, paddingLeft: 6},
+  desktopActions: {alignItems: 'center', gap: 12, paddingLeft: 8},
   desktopName: {color: '#292724', fontWeight: '600', fontSize: 16},
   renameButton: {paddingVertical: 3, paddingHorizontal: 4},
   renameText: {color: '#79746C', fontSize: 12, fontWeight: '600'},
