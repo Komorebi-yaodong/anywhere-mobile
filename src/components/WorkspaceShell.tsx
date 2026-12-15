@@ -949,8 +949,10 @@ export function WorkspaceShell({
       return;
     }
     setDraft('');
+    setNotice('');
     try {
       await workspace.sendMessage(text, attachments.uploads.map(item => item.uploadId));
+      setNotice('');
       if (currentConversation.current === id) attachments.markSubmitted();
     } catch (error) {
       setDrafts(current => ({...current, [id]: current[id] ? `${text}\n${current[id]}` : text}));
@@ -1282,8 +1284,8 @@ export function WorkspaceShell({
           onVoiceSettings={() => openSessionSettings('voice')}
           onOlder={workspace.loadOlderMessages}
           hasOlder={workspace.messagePage?.hasMore === true}
-          onReask={async id => { if (!requireControl()) return; await workspace.reaskLastAssistant(id); }}
-          onResendUser={async id => { if (!requireControl()) return; await workspace.resendLastUser(id); }}
+          onReask={async id => { if (!requireControl()) return; setNotice(''); await workspace.reaskLastAssistant(id); }}
+          onResendUser={async id => { if (!requireControl()) return; setNotice(''); await workspace.resendLastUser(id); }}
           onFork={async message => {
             if (!requireControl() || forkOperation.current) return;
             forkOperation.current = true;
