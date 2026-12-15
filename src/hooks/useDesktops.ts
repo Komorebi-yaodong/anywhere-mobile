@@ -251,9 +251,9 @@ export function useDesktops() {
                   mutateIndex(current => current.map(item => {
                     if (item.id !== desktop.id || connectGenerations.current.get(item.id) !== generation) return item;
                     const endpoints = item.endpoints.filter(url => url !== smartEndpoint(item.connectId));
-                    const endpoint = item.endpoint === smartEndpoint(item.connectId)
+                    const nextEndpoint = item.endpoint === smartEndpoint(item.connectId)
                       ? (smartEndpoint(id ?? undefined) ?? endpoints[0] ?? item.endpoint) : item.endpoint;
-                    return {...item, connectId: id ?? undefined, endpoint, endpoints};
+                    return {...item, connectId: id ?? undefined, endpoint: nextEndpoint, endpoints};
                   })).catch(() => undefined);
                 }
               }
