@@ -10,6 +10,7 @@ import {Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native
 
 import type {RemoteRequest} from '../remote/api';
 import {AppIcon} from './AppIcon';
+import {sortByName} from './nameSort';
 import {useThemedStyles} from './theme';
 
 type Option = {value: string; label: string};
@@ -225,7 +226,7 @@ export function TaskSettings({desktopId, request, onChanged, refreshSignal}: {de
       .catch(cause => {if (generation === scope.current) setError(taskError(cause, '删除任务失败。'));})
       .finally(() => {if (generation === scope.current) setBusy(false);});
   };
-  const tasks = catalog?.items || [];
+  const tasks = sortByName(catalog?.items || []);
   return <View style={s.root}>
     {error && !editor ? <Text style={s.error}>{error}</Text> : null}
     {(busy || refreshing) && !catalog ? <ActivityIndicator color={C.primary} /> : null}

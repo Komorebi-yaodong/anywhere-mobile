@@ -254,8 +254,13 @@ function AppContent() {
                 }}>
                   <DesktopAvatar uri={avatarUri} label={avatarLabel} />
                   <View style={styles.desktopCardMiddle}>
-                    <View style={styles.desktopNameLine}>
+                    <View style={styles.desktopInfo}>
                       <Text numberOfLines={1} style={styles.desktopName}>{desktop.name}</Text>
+                      <Text style={styles.desktopStatus}>
+                        {desktop.status}{canEnter && desktop.path === 'direct' ? ' · 直连' : ''}
+                      </Text>
+                    </View>
+                    <View style={styles.desktopActions}>
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`修改 ${desktop.name} 的连接名称`}
@@ -268,12 +273,12 @@ function AppContent() {
                       >
                         <Text style={styles.renameText}>编辑</Text>
                       </Pressable>
-                    </View>
-                    <View style={styles.desktopMetaLine}>
-                      <Text style={styles.desktopStatus}>
-                        {desktop.status}{canEnter && desktop.path === 'direct' ? ' · 直连' : ''}
-                      </Text>
-                      <Pressable onPress={event => { event?.stopPropagation(); removeDesktop(desktop); }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`移除 ${desktop.name}`}
+                        style={styles.renameButton}
+                        onPress={event => { event?.stopPropagation(); removeDesktop(desktop); }}
+                      >
                         <Text style={styles.removeText}>移除</Text>
                       </Pressable>
                     </View>
@@ -598,16 +603,18 @@ const baseStyles = StyleSheet.create({
   desktopCardMiddle: {
     flex: 1,
     minWidth: 0,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingVertical: 12,
     paddingRight: 10,
     gap: 8,
   },
-  desktopNameLine: {flexDirection: 'row', alignItems: 'center', gap: 5},
-  desktopName: {flex: 1, color: '#292724', fontWeight: '600', fontSize: 16},
+  desktopInfo: {flex: 1, minWidth: 0, gap: 8},
+  desktopActions: {alignItems: 'center', gap: 4, paddingLeft: 6},
+  desktopName: {color: '#292724', fontWeight: '600', fontSize: 16},
   renameButton: {paddingVertical: 3, paddingHorizontal: 4},
   renameText: {color: '#79746C', fontSize: 12, fontWeight: '600'},
-  desktopMetaLine: {flexDirection: 'row', alignItems: 'center', gap: 12},
   desktopStatus: {color: '#79746C', fontSize: 13},
   detail: {color: '#79746C', fontSize: 11},
   removeText: {color: '#79746C', fontSize: 12, fontWeight: '600'},
