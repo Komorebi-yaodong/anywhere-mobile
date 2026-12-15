@@ -159,7 +159,7 @@ function AppContent() {
     } catch (error) {
       const code = (error as {code?: string})?.code ?? '';
       Alert.alert(code.includes('expired') ? '请刷新电脑上的二维码' :
-        /proof|code_invalid|pairing_invalid/.test(code) ? '请核对 6 位验证码' : '请确认电脑在线后重试');
+        /proof|code_invalid|pairing_invalid/.test(code) ? '请核对 6 位验证码' : '请稍后重试');
     } finally {
       setIsPairing(false);
     }
@@ -637,10 +637,13 @@ const baseStyles = StyleSheet.create({
   confirmBackdrop: { justifyContent: 'center', alignItems: 'center', padding: 20 },
 
   confirmSheet: {
+    width: '86%',
+    maxWidth: 380,
+    alignSelf: 'center',
     backgroundColor: '#FAF8F3',
-    margin: 16,
+    margin: 0,
     borderRadius: 20,
-    padding: 20,
+    padding: 24,
   },
   modalTitle: {
     color: '#292724',

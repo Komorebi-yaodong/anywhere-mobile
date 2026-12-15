@@ -12,6 +12,7 @@ final class ConnectTunnel {
   private var socket: NWConnection?
   private var endpoint: IrohLib.Endpoint?
   private var connection: IrohLib.Connection?
+  private var knockTask: Task<Void, Never>?
   private var closed = false
   private var ready = false
   private let directory = "https://pp.141277.xyz/v2/info"
@@ -46,8 +47,26 @@ final class ConnectTunnel {
         try builder.secretKey(bytes: key.toBytes())
         builder.relayMode(mode: .disabled())
         let endpoint = try await builder.bind()
+        let knock = Task {
+          while !Task.isCancelled {
+            guard let incoming = try? await endpoint.acceptNext() else { break }
+            do {
+              let accepted = try await incoming.accept()
+              let conn = try await accepted.connect()
+              try? conn.close(errorCode: 0, reason: Data())
+            } catch {
+              try? await incoming.refuse()
+            }
+          }
+        }
         queue.async {
-          if self.closed { Task { try? await endpoint.close() } } else { self.endpoint = endpoint }
+          if self.closed {
+            knock.cancel()
+            Task { try? await endpoint.close() }
+          } else {
+            self.endpoint = endpoint
+            self.knockTask = knock
+          }
         }
         let invitation = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect meet v2\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
         let addressKey = Data(HMAC<SHA256>.authenticationCode(for: Data("Anywhere Connect addresses v2\n\(desktop)\n\(peer)".utf8), using: SymmetricKey(data: secret)))
@@ -87,28 +106,52 @@ final class ConnectTunnel {
 
   private static func discover(_ endpoint: IrohLib.Endpoint, _ directory: EndpointAddr,
                                _ desktop: EndpointId, _ invitation: Data, _ addressKey: Data) async throws -> EndpointAddr {
-    let control = try await endpoint.connect(addr: directory, alpn: Data("anywhere/meet/2".utf8))
-    defer { try? control.close(errorCode: 0, reason: Data()) }
-    let stream = try await control.openBi()
-    try await stream.send().writeAll(buf: Data([2]) + desktop.toBytes() + invitation)
-    let reply = try await stream.recv().readExact(size: 86)
-    let box = try AES.GCM.SealedBox(combined: Data(reply.dropFirst(6)))
-    let local = try AES.GCM.open(box, using: SymmetricKey(data: addressKey))
-    var addresses: [String] = []
-    func add(_ bytes: Data, _ offset: Int, _ size: Int) {
-      let end = offset + size
-      let port = Int(bytes[end]) * 256 + Int(bytes[end + 1])
-      guard port > 0 else { return }
-      let raw = bytes.subdata(in: offset..<end)
-      if size == 4, let host = IPv4Address(raw) { addresses.append("\(host):\(port)") }
-      if size == 16, let host = IPv6Address(raw) { addresses.append("[\(host)]:\(port)") }
+    let deadline = Date().addingTimeInterval(5)
+    while true {
+      let control = try await endpoint.connect(addr: directory, alpn: Data("anywhere/meet/2".utf8))
+      do {
+        let stream = try await control.openBi()
+        try await stream.send().writeAll(buf: Data([2]) + desktop.toBytes() + invitation)
+        let status = try await stream.recv().readExact(size: 1)[0]
+        if status == 0 {
+          try? control.close(errorCode: 0, reason: Data())
+          if Date() >= deadline { throw URLError(.timedOut) }
+          try await Task.sleep(nanoseconds: 200_000_000)
+          continue
+        }
+        guard status == 1 else { throw URLError(.badServerResponse) }
+        let reply = try await stream.recv().readExact(size: 98)
+        let observed = Data(reply.prefix(18))
+        let box = try AES.GCM.SealedBox(combined: Data(reply.dropFirst(18)))
+        let local = try AES.GCM.open(box, using: SymmetricKey(data: addressKey))
+        var addresses: [String] = []
+        func add(_ bytes: Data, _ offset: Int, _ size: Int) {
+          let end = offset + size
+          let port = Int(bytes[end]) * 256 + Int(bytes[end + 1])
+          guard port > 0 else { return }
+          let raw = bytes.subdata(in: offset..<end)
+          if size == 4, let host = IPv4Address(raw) { addresses.append("\(host):\(port)") }
+          if size == 16, let host = IPv6Address(raw) { addresses.append("[\(host)]:\(port)") }
+        }
+        let observedPort = Int(observed[16]) * 256 + Int(observed[17])
+        let observedIp = Data(observed.prefix(16))
+        let mapped = observedIp.prefix(10).allSatisfy { $0 == 0 } && observedIp[10] == 0xff && observedIp[11] == 0xff
+        if mapped, let host = IPv4Address(Data(observedIp.suffix(4))) {
+          addresses.append("\(host):\(observedPort)")
+        } else if let host = IPv6Address(observedIp) {
+          addresses.append("[\(host)]:\(observedPort)")
+        }
+        add(local, 0, 4)
+        add(local, 6, 4)
+        add(local, 12, 16)
+        add(local, 30, 16)
+        try? control.close(errorCode: 0, reason: Data())
+        return EndpointAddr(id: desktop, relayUrl: nil, addresses: addresses)
+      } catch {
+        try? control.close(errorCode: 0, reason: Data())
+        throw error
+      }
     }
-    add(reply, 0, 4)
-    add(local, 0, 4)
-    add(local, 6, 4)
-    add(local, 12, 16)
-    add(local, 30, 16)
-    return EndpointAddr(id: desktop, relayUrl: nil, addresses: addresses)
   }
 
   private func upload(_ socket: NWConnection, _ sender: IrohLib.SendStream) {
@@ -148,7 +191,9 @@ final class ConnectTunnel {
   private func stop() {
     guard !closed else { return }
     closed = true
-    if !ready { reject("CONNECT_UNAVAILABLE", "请确认电脑在线后重试", nil) }
+    if !ready { reject("CONNECT_UNAVAILABLE", "请稍后重试", nil) }
+    knockTask?.cancel()
+    knockTask = nil
     listener?.cancel()
     socket?.cancel()
     if let endpoint { Task { try? await endpoint.close() } }

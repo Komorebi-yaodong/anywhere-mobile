@@ -44,29 +44,43 @@ internal class ConnectTunnel(private val context: Context) {
     }
   }
 
-  private suspend fun discover(endpoint: computer.iroh.Endpoint, desktop: EndpointId, proof: ByteArray, addressKey: ByteArray): EndpointAddr {
-    val meeting = endpoint.connect(meetingAddress(), "anywhere/meet/2".toByteArray())
-    try {
-      val stream = meeting.openBi()
-      stream.send().writeAll(byteArrayOf(2) + desktop.toBytes() + proof)
-      val reply = stream.recv().readExact(86u)
-      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(addressKey, "AES"), GCMParameterSpec(128, reply, 6, 12))
-      val local = cipher.doFinal(reply, 18, 68)
-      val addresses = mutableSetOf<String>()
-      fun add(bytes: ByteArray, offset: Int, size: Int) {
-        val port = java.nio.ByteBuffer.wrap(bytes, offset + size, 2).short.toInt() and 65535
-        if (port == 0) return
-        val ip = InetAddress.getByAddress(bytes.copyOfRange(offset, offset + size)).hostAddress
-        addresses.add(if (size == 4) "$ip:$port" else "[$ip]:$port")
-      }
-      add(reply, 0, 4)
-      add(local, 0, 4)
-      add(local, 6, 4)
-      add(local, 12, 16)
-      add(local, 30, 16)
-      return EndpointAddr(desktop, null, addresses.toList())
-    } finally { meeting.close(0, byteArrayOf()) }
+  private suspend fun discover(endpoint: computer.iroh.Endpoint, directory: EndpointAddr, desktop: EndpointId, proof: ByteArray, addressKey: ByteArray): EndpointAddr {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    while (true) {
+      val meeting = endpoint.connect(directory, "anywhere/meet/2".toByteArray())
+      try {
+        val stream = meeting.openBi()
+        stream.send().writeAll(byteArrayOf(2) + desktop.toBytes() + proof)
+        val status = stream.recv().readExact(1u)[0]
+        if (status == 0.toByte()) {
+          if (System.nanoTime() >= deadline) throw IllegalStateException("meeting_wait")
+          delay(200)
+          continue
+        }
+        if (status != 1.toByte()) throw IllegalStateException("meeting_invalid")
+        val reply = stream.recv().readExact(98u)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(addressKey, "AES"), GCMParameterSpec(128, reply, 18, 12))
+        val local = cipher.doFinal(reply, 30, 68)
+        val addresses = mutableSetOf<String>()
+        fun add(bytes: ByteArray, offset: Int, size: Int) {
+          val port = java.nio.ByteBuffer.wrap(bytes, offset + size, 2).short.toInt() and 65535
+          if (port == 0) return
+          val ip = InetAddress.getByAddress(bytes.copyOfRange(offset, offset + size)).hostAddress
+          addresses.add(if (size == 4) "$ip:$port" else "[$ip]:$port")
+        }
+        val observedIp = reply.copyOfRange(0, 16)
+        val observedPort = java.nio.ByteBuffer.wrap(reply, 16, 2).short.toInt() and 65535
+        val mapped = observedIp.take(10).all { it == 0.toByte() } && observedIp[10] == 0xff.toByte() && observedIp[11] == 0xff.toByte()
+        val observedHost = InetAddress.getByAddress(if (mapped) observedIp.copyOfRange(12, 16) else observedIp).hostAddress
+        addresses.add(if (mapped) "$observedHost:$observedPort" else "[$observedHost]:$observedPort")
+        add(local, 0, 4)
+        add(local, 6, 4)
+        add(local, 12, 16)
+        add(local, 30, 16)
+        return EndpointAddr(desktop, null, addresses.toList())
+      } finally { meeting.close(0, byteArrayOf()) }
+    }
   }
 
   fun open(handle: String, desktop: String, capability: String, promise: Promise) {
@@ -87,10 +101,29 @@ internal class ConnectTunnel(private val context: Context) {
           relayMode(RelayMode.disabled())
         }.bind()
         try {
-          val connection = withTimeout(9500) {
-            val address = discover(endpoint, EndpointId.fromString(desktop), invitation, addressKey)
-            endpoint.connect(address, "anywhere/remote/2".toByteArray())
+          val directoryAddress = withTimeout(7000) { meetingAddress() }
+          val knock = launch {
+            while (isActive) {
+              val incoming = endpoint.acceptNext() ?: break
+              try {
+                val accepted = incoming.accept()
+                val conn = accepted.connect()
+                conn.close(0, byteArrayOf())
+              } catch (_: Throwable) {
+                try { incoming.refuse() } catch (_: Throwable) {}
+              }
+            }
           }
+          val connection = try {
+            withTimeout(12000) {
+              val address = discover(endpoint, directoryAddress, EndpointId.fromString(desktop), invitation, addressKey)
+              endpoint.connect(address, "anywhere/remote/2".toByteArray())
+            }
+          } catch (error: Throwable) {
+            knock.cancel()
+            throw error
+          }
+          knock.cancel()
           check(connection.paths().any { it.isSelected && it.isIp })
           connections[handle] = connection
           val listener = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
@@ -112,7 +145,7 @@ internal class ConnectTunnel(private val context: Context) {
           withContext(NonCancellable) { endpoint.shutdown() }
         }
       } catch (error: Throwable) {
-        if (!ready) promise.reject("CONNECT_UNAVAILABLE", "请确认电脑在线后重试")
+        if (!ready) promise.reject("CONNECT_UNAVAILABLE", "请稍后重试")
       }
     }
     jobs.put(handle, job)?.cancel()
