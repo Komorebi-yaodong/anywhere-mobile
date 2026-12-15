@@ -25,7 +25,7 @@ export type NativeHttpResponse = {
 
 export type GatewayEvent = {
   connectionId: string;
-  type: 'connected' | 'disconnected' | 'error' | 'message' | 'uploadProgress';
+  type: 'connected' | 'disconnected' | 'error' | 'message' | 'uploadProgress' | 'networkChanged';
   message?: string;
   closeCode?: number;
   closeReason?: string;

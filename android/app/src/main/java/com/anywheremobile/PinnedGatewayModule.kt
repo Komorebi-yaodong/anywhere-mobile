@@ -1,5 +1,8 @@
 package com.anywheremobile
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -42,8 +45,33 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
   private val sockets = ConcurrentHashMap<String, SocketRecord>()
   private val socketLock = Any()
   @Volatile private var invalidated = false
+  private var networkCallback: ConnectivityManager.NetworkCallback? = null
+  private var networkSeen = false
 
   override fun getName(): String = "PinnedGateway"
+
+  override fun initialize() {
+    super.initialize()
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        if (!networkSeen) { networkSeen = true; return }
+        emitNetworkChanged()
+      }
+      override fun onLost(network: Network) { emitNetworkChanged() }
+    }
+    networkCallback = callback
+    runCatching { manager.registerDefaultNetworkCallback(callback) }
+  }
+
+  private fun emitNetworkChanged() {
+    if (invalidated) return
+    val event = Arguments.createMap().apply {
+      putString("connectionId", "__network__")
+      putString("type", "networkChanged")
+    }
+    context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java).emit(EVENT_NAME, event)
+  }
 
   private val tunnels = ConnectTunnel(context)
   private fun diag(event: String, detail: String = "") {
@@ -360,6 +388,12 @@ class PinnedGatewayModule(private val context: ReactApplicationContext) :
     }
 
   override fun invalidate() {
+    networkCallback?.let { callback ->
+      runCatching {
+        (context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(callback)
+      }
+    }
+    networkCallback = null
     synchronized(socketLock) {
       invalidated = true
       sockets.values.forEach { it.uploads.close(); it.session.close(); it.writer.close(); it.socket.cancel() }

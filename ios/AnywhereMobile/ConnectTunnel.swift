@@ -106,14 +106,49 @@ final class ConnectTunnel {
     }
   }
 
+  private static func sealedCandidates(_ endpoint: IrohLib.Endpoint, _ key: Data) -> Data {
+    var plain = Data(count: 52)
+    var v4 = 0
+    var v6 = 0
+    for value in endpoint.addr().directAddresses() {
+      if value.hasPrefix("["), v6 < 2, let end = value.firstIndex(of: "]") {
+        let host = String(value[value.index(after: value.startIndex)..<end])
+        let portText = value[value.index(end, offsetBy: 2)...]
+        guard !host.contains("%"), let port = UInt16(portText), let addr = IPv6Address(host) else { continue }
+        let bytes = addr.rawValue
+        guard bytes.count == 16, bytes[0] & 0xe0 == 0x20 else { continue }
+        let offset = 12 + v6 * 18
+        plain.replaceSubrange(offset..<(offset + 16), with: bytes)
+        plain[offset + 16] = UInt8(port >> 8)
+        plain[offset + 17] = UInt8(port & 0xff)
+        v6 += 1
+      } else if !value.hasPrefix("["), v4 < 2, let colon = value.lastIndex(of: ":") {
+        let host = String(value[..<colon])
+        let portText = value[value.index(after: colon)...]
+        guard let port = UInt16(portText), let addr = IPv4Address(host) else { continue }
+        let bytes = addr.rawValue
+        guard bytes.count == 4 else { continue }
+        let offset = v4 * 6
+        plain.replaceSubrange(offset..<(offset + 4), with: bytes)
+        plain[offset + 4] = UInt8(port >> 8)
+        plain[offset + 5] = UInt8(port & 0xff)
+        v4 += 1
+      }
+    }
+    let nonce = AES.GCM.Nonce()
+    guard let sealed = try? AES.GCM.seal(plain, using: SymmetricKey(data: key), nonce: nonce), let combined = sealed.combined else { return Data(count: 80) }
+    return combined
+  }
+
   private static func discover(_ endpoint: IrohLib.Endpoint, _ directory: EndpointAddr,
                                _ desktop: EndpointId, _ invitation: Data, _ addressKey: Data) async throws -> EndpointAddr {
     let deadline = Date().addingTimeInterval(5)
+    let candidates = Self.sealedCandidates(endpoint, addressKey)
     while true {
-      let control = try await endpoint.connect(addr: directory, alpn: Data("anywhere/meet/2".utf8))
+      let control = try await endpoint.connect(addr: directory, alpn: Data("anywhere/meet/3".utf8))
       do {
         let stream = try await control.openBi()
-        try await stream.send().writeAll(buf: Data([2]) + desktop.toBytes() + invitation)
+        try await stream.send().writeAll(buf: Data([2]) + desktop.toBytes() + invitation + candidates)
         let status = try await stream.recv().readExact(size: 1)[0]
         if status == 0 {
           try? control.close(errorCode: 0, reason: Data())

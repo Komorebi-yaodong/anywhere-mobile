@@ -14,6 +14,7 @@ import {
   type PairingPayload,
 } from '../domain/pairing';
 import {RemoteClient, RemoteEventMessage} from '../remote/client';
+import {subscribeGatewayEvents} from '../native/PinnedGateway';
 
 import {createEndpointHealth} from '../remote/endpointHealth';
 import {describeConnectionFailure, reconnectDelayMs, stableConnectionMs} from '../remote/connectionDiagnostics';
@@ -327,6 +328,24 @@ export function useDesktops() {
     await connectRef.current(desktop);
   }, [clearReconnect, update]);
 
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeGatewayEvents(event => {
+      if (event.type !== 'networkChanged') return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (appState.current !== 'active') return;
+        for (const desktop of desktopsRef.current) {
+          reconnect(desktop.id).catch(() => undefined);
+        }
+      }, 350);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [reconnect]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', nextState => {
