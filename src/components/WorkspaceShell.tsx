@@ -736,9 +736,12 @@ export function WorkspaceShell({
     controlOwner === 'unknown' || controlOwner === 'this_device' || (!connected && controlOwner === 'none'));
   const selectedOpenedSession = workspace.openedSessions.find(item => item.conversationId === workspace.selectedConversationId);
   const selectedTurn = workspace.activeTurn?.conversationId === workspace.selectedConversationId ? workspace.activeTurn : null;
-  const executionBusy = workspace.authoritativeRuntime
-    ? workspace.authoritativeRuntime.execution.state !== 'idle'
-    : Boolean((selectedTurn && !selectedTurn.terminal) || configExecutionBusy || (!selectedTurn?.terminal && selectedOpenedSession?.busy));
+  const executionBusy = Boolean(
+    (workspace.authoritativeRuntime && workspace.authoritativeRuntime.execution.state !== 'idle') ||
+    (selectedTurn && !selectedTurn.terminal) ||
+    configExecutionBusy ||
+    selectedOpenedSession?.busy === true,
+  );
   const canEditSession = connected && controlledByMobile && !sessionBusy;
   useContextUsageRefresh({
     active: visible && connected && sheet === 'session' && sessionTab === 'compact' &&
@@ -1278,6 +1281,7 @@ export function WorkspaceShell({
           composerModel={savedComposerModel?.conversationId === workspace.selectedConversationId ? savedComposerModel.model : workspace.conversationModel}
           messages={workspace.messages}
           activeTurn={activeTurn}
+          executionBusy={executionBusy}
           onRefresh={workspace.refreshMessages}
           onModelSettings={() => openSessionSettings('model')}
           onReasoningSettings={() => openSessionSettings('reasoning')}
@@ -1689,6 +1693,7 @@ const ChatPage = React.forwardRef<
     composerModel: string;
     messages: RemoteMessage[];
     activeTurn: any;
+    executionBusy?: boolean;
     onRefresh: () => void;
     onModelSettings: () => void;
     onReasoningSettings: () => void;
@@ -1736,6 +1741,7 @@ const ChatPage = React.forwardRef<
       composerModel,
       messages,
       activeTurn,
+      executionBusy = false,
       onRefresh,
       onReask,
       onResendUser,
@@ -1835,9 +1841,9 @@ const ChatPage = React.forwardRef<
               </Pressable>
             ) : null
           }
-          footer={activeTurn ? <View>
-            {activeTurn.submittedText && !activeTurn.historyLoaded && (activeTurn.submittedUiMessageId || activeTurn.event === 'conversation.command.pending' || activeTurn.event === 'conversation.command.recovering') && !messages.some(message => message.uiMessageId === activeTurn.submittedUiMessageId) ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{activeTurn.submittedText}</Text></View> : null}
-            {connected && !activeTurn.terminal ? <ConversationLoading /> : null}
+          footer={activeTurn || (connected && executionBusy) ? <View>
+            {activeTurn?.submittedText && !activeTurn.historyLoaded && (activeTurn.submittedUiMessageId || activeTurn.event === 'conversation.command.pending' || activeTurn.event === 'conversation.command.recovering') && !messages.some(message => message.uiMessageId === activeTurn.submittedUiMessageId) ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{activeTurn.submittedText}</Text></View> : null}
+            {connected && (executionBusy || (activeTurn && !activeTurn.terminal)) ? <ConversationLoading /> : null}
           </View> : null}
           renderMessage={item => (
             <MessageCard
