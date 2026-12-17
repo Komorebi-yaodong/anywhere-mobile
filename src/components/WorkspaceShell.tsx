@@ -21,6 +21,8 @@ import {
   StyleSheet,
   Text,
   Vibration,
+  requireNativeComponent,
+  type ViewProps,
 
   View,
 } from 'react-native';
@@ -2446,10 +2448,25 @@ function FoldCard({title, text}: {title: string; text: string}) {
   return <View style={styles.foldCard}><Pressable style={styles.foldHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><Text style={styles.foldTitle}>{title}</Text><Text style={styles.foldChevron}>{open ? '收起' : '展开'}</Text></Pressable>{open ? <Text selectable style={styles.foldText}>{text}</Text> : null}</View>;
 }
 
+const ToolScrollBoundary = Platform.OS === 'android'
+  ? requireNativeComponent<ViewProps>('AnywhereToolScrollBoundary')
+  : View;
+
 function ToolCallCard({tool, pending, writable = true, onSubmit}: {tool: RemoteMessage['payload']['toolCalls'][number]; pending?: {conversationId: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}; writable?: boolean; onSubmit: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
+  return <View style={styles.toolCard}>
+    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} style={styles.toolHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><View style={styles.toolHeaderCopy}><AppIcon name="mcp" size={16} color={C.primary} /><Text numberOfLines={1} style={styles.toolName}>调用 {tool.name || '工具'}</Text></View><Text style={styles.toolState}>{toolStatusLabel(tool.status, tool.result !== undefined, Boolean(pending))}</Text></Pressable>
+    {open ? <View style={styles.toolBody}>
+      {pending ? <LiveChoiceCard toolCallId={tool.id} pending={pending} writable={writable} onSubmit={onSubmit} />
+        : <ToolDetails tool={tool} />}
+    </View> : null}
+  </View>;
+}
+
+function ToolDetails({tool}: {tool: RemoteMessage['payload']['toolCalls'][number]}) {
+  const styles = useThemedStyles(baseStyles);
   const nestedScroll = React.useContext(MessageNestedScrollContext);
   const nestedActive = React.useRef(false);
   const beginNestedScroll = () => {
@@ -2463,17 +2480,34 @@ function ToolCallCard({tool, pending, writable = true, onSubmit}: {tool: RemoteM
     nestedScroll.end();
   };
   useEffect(() => () => {
-    if (nestedActive.current) {
-      nestedActive.current = false;
-      nestedScroll.end();
-    }
+    if (nestedActive.current) nestedScroll.end();
   }, [nestedScroll]);
-  return <View style={styles.toolCard}>
-    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} style={styles.toolHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><View style={styles.toolHeaderCopy}><AppIcon name="mcp" size={16} color={C.primary} /><Text numberOfLines={1} style={styles.toolName}>调用 {tool.name || '工具'}</Text></View><Text style={styles.toolState}>{toolStatusLabel(tool.status, tool.result !== undefined, Boolean(pending))}</Text></Pressable>
-    {open ? <View style={styles.toolBody}>
-      {pending ? <LiveChoiceCard toolCallId={tool.id} pending={pending} writable={writable} onSubmit={onSubmit} /> : <ScrollView accessibilityLabel={`工具 ${tool.name || '工具'} 输入输出`} nestedScrollEnabled showsVerticalScrollIndicator style={styles.toolDetailScroll} contentContainerStyle={styles.toolDetailContent} keyboardShouldPersistTaps="handled" onTouchStart={beginNestedScroll} onTouchEnd={endNestedScroll} onTouchCancel={endNestedScroll} onScrollBeginDrag={beginNestedScroll} onScrollEndDrag={endNestedScroll} onMomentumScrollBegin={beginNestedScroll} onMomentumScrollEnd={endNestedScroll}><Text style={styles.toolLabel}>输入参数</Text><Text selectable style={styles.toolCode}>{hasToolArguments(tool.arguments) ? formatToolArguments(tool.arguments) : '当前消息未提供输入参数'}</Text>{tool.result !== undefined ? <><Text style={styles.toolLabel}>输出结果</Text><Text selectable style={styles.toolCode}>{formatToolResult(tool.result)}</Text></> : <Text style={styles.toolPending}>执行中…</Text>}</ScrollView>}
-    </View> : null}
-  </View>;
+  return (
+    <ToolScrollBoundary collapsable={false} style={styles.toolDetailScroll}>
+      <ScrollView
+        accessibilityLabel={`工具 ${tool.name || '工具'} 输入输出`}
+        nestedScrollEnabled={false}
+        scrollsChildToFocus={false}
+        overScrollMode="never"
+        bounces={false}
+        showsVerticalScrollIndicator
+        style={styles.toolDetailScroll}
+        contentContainerStyle={styles.toolDetailContent}
+        keyboardShouldPersistTaps="handled"
+        onTouchStart={beginNestedScroll}
+        onTouchEnd={endNestedScroll}
+        onTouchCancel={endNestedScroll}>
+        <Text style={styles.toolLabel}>输入参数</Text>
+        <Text selectable style={styles.toolCode}>
+          {hasToolArguments(tool.arguments) ? formatToolArguments(tool.arguments) : '当前消息未提供输入参数'}
+        </Text>
+        {tool.result !== undefined ? <>
+          <Text style={styles.toolLabel}>输出结果</Text>
+          <Text selectable style={styles.toolCode}>{formatToolResult(tool.result)}</Text>
+        </> : <Text style={styles.toolPending}>执行中…</Text>}
+      </ScrollView>
+    </ToolScrollBoundary>
+  );
 }
 
 function Avatar({ source, label }: { source?: string; label: string }) {

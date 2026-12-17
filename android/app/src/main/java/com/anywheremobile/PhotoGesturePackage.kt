@@ -16,7 +16,7 @@ class PhotoGesturePackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> = emptyList()
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
-    listOf(PhotoGestureManager())
+    listOf(PhotoGestureManager(), ToolScrollBoundaryManager())
 }
 
 private const val DISMISS_EVENT = "topPhotoDismiss"

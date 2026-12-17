@@ -745,7 +745,7 @@ test('stream notifications never manufacture message cards or regroup the Deskto
   expect(list().props.messages.map((message: any) => message.payload.toolCalls.map((call: any) => call.id))).toEqual([['first-tool'], ['second-tool']]);
   const detailsButton = root.root.findAll(node => node.props.accessibilityLabel === '查看工具 first_tool 详情' && typeof node.props.onPress === 'function')[0];
   await act(async () => detailsButton.props.onPress());
-  const details = () => root.root.findAllByType(ScrollView).filter(node => node.props.nestedScrollEnabled && node.props.showsVerticalScrollIndicator);
+  const details = () => root.root.findAllByType(ScrollView).filter(node => node.props.accessibilityLabel === '工具 first_tool 输入输出');
   expect(details()).toHaveLength(1);
   const mountedPanel = details()[0];
   mockActiveTurn = {...mockActiveTurn, segmentId: 'segment-three', text: 'different live text', toolCalls: [tool, {id: 'third-tool', name: 'not_in_page', status: 'executing'}]};
@@ -795,6 +795,9 @@ test('expanding a real earlier tool leaves every later loaded message mounted an
   expect(inner.props.onContentSizeChange).toBeUndefined(); // Inner tool scroll cannot resize/control the transcript.
   const outer = () => root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
   expect(outer().props.scrollEnabled).toBe(true);
+  expect(outer().props.scrollsChildToFocus).toBe(false);
+  expect(inner.props).toMatchObject({nestedScrollEnabled: false, overScrollMode: 'never', bounces: false, scrollsChildToFocus: false});
+  expect(inner.findAllByType(Text).some(node => node.props.selectable)).toBe(true);
   await act(async () => inner.props.onTouchStart());
   expect(outer().props.scrollEnabled).toBe(false);
   await act(async () => inner.props.onTouchEnd());
@@ -896,7 +899,7 @@ test('shows a fixed-height scrollable safe tool detail panel', async () => {
   await act(async () => { root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />); });
   await enterFixtureChat(root);
   await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 safe_tool 详情')[0].props.onPress());
-  const details = root.root.findAllByType(ScrollView).find(node => node.props.showsVerticalScrollIndicator === true && node.props.nestedScrollEnabled === true);
+  const details = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 safe_tool 输入输出');
   expect(StyleSheet.flatten(details?.props.style).height).toBe(184);
   expect(root.root.findAllByType(Text).some(node => node.props.children === '输入参数')).toBe(true);
   expect(root.root.findAllByType(Text).some(node => node.props.children === '输出结果')).toBe(true);

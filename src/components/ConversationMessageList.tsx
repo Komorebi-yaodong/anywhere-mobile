@@ -210,6 +210,8 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       ref={host}
       {...nativeInvertedProps}
       accessibilityLabel="聊天消息列表"
+      // Selection focus uses untransformed child coordinates in this inverted list.
+      scrollsChildToFocus={false}
       scrollEnabled={nestedScrolls === 0}
       style={[style, sheet.invert]}
       contentContainerStyle={[sheet.fill, contentContainerStyle, sheet.invert]}
