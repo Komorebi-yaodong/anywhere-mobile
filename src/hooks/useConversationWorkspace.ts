@@ -24,6 +24,7 @@ import {createConversationMessageRefresh} from './conversationMessageRefresh';
 import {createBusinessSession} from '../remote/businessSession';
 
 import {trackCommand} from '../remote/commands';
+import {expiredCommandNotice} from '../remote/controlTransferFeedback';
 
 import {completeHistory, readSized} from '../remote/historyRead';
 import {mergeLiveToolCalls} from '../remote/toolCalls';
@@ -345,8 +346,9 @@ export function useConversationWorkspace({
     if (desktopStatus !== '在线' || !appActive.current) return;
     const epoch = ++catalogEpoch.current;
     const isCurrent = () =>
-      epoch === catalogEpoch.current &&
-      scopeRef.current.desktopId === desktopId;
+      mounted.current && epoch === catalogEpoch.current &&
+      scopeRef.current.desktopId === desktopId && scopeRef.current.request === request &&
+      scopeRef.current.connectionGeneration === connectionGeneration && scopeRef.current.desktopStatus === '在线';
     setCatalogLoading(true);
     setError('');
     try {
@@ -376,7 +378,7 @@ export function useConversationWorkspace({
     } finally {
       if (isCurrent()) setCatalogLoading(false);
     }
-  }, [api, desktopId, desktopStatus, request]);
+  }, [api, connectionGeneration, desktopId, desktopStatus, request]);
 
   const catalogRefresh = useMemo(() => createConversationMessageRefresh(readCatalog), [readCatalog]);
   const refreshCatalog = useCallback(() => catalogRefresh.request(desktopId), [catalogRefresh, desktopId]);
@@ -410,7 +412,7 @@ export function useConversationWorkspace({
       const requestedTurn = activeTurnRef.current;
       const initialStreamRevision = streamRevision.current;
       const isCurrent = () =>
-        epoch === messageEpoch.current &&
+        mounted.current && epoch === messageEpoch.current &&
         scopeRef.current.desktopId === desktopId && scopeRef.current.request === request &&
         scopeRef.current.connectionGeneration === connectionGeneration && scopeRef.current.desktopStatus === '在线' &&
         scopeRef.current.selectedConversationId === conversationId;
@@ -615,33 +617,57 @@ export function useConversationWorkspace({
     messageEpoch.current += 1;
     messageRefresh.cancel();
     verifiedRuntime.current = null;
+    authoritativeRuntimeRef.current = null;
     setAuthoritativeRuntime(null);
   }, [messageRefresh]);
 
-  const changeControl = useCallback(async (conversationId: string, mobile: boolean) => {
+  const changeControl = useCallback(async (conversationId: string, mobile: boolean): Promise<boolean | undefined> => {
     if (!conversationId) return;
     const generation = scopeRef.current.connectionGeneration;
+    const pendingKey = `${generation ?? 0}:${conversationId}`;
+    if (pendingControlChanges.has(pendingKey)) return;
+    const navigation = navigationVersion.current;
     const isCurrent = () => mounted.current && scopeRef.current.desktopId === desktopId && scopeRef.current.request === request &&
       scopeRef.current.connectionGeneration === generation && scopeRef.current.desktopStatus === '在线';
-    if (pendingControlChanges.has(conversationId)) throw new Error('控制权正在切换，请稍候。');
-    pendingControlChanges.add(conversationId);
+    const sameView = () => isCurrent() && navigationVersion.current === navigation;
+    pendingControlChanges.add(pendingKey);
     try {
       const result = await (mobile ? api.takeover(conversationId) : api.handoff(conversationId));
       if (!isCurrent()) return;
-      if (result?.ok === true && result.conversationId === conversationId && result.mobileControlled === mobile) {
-        openedEpoch.current += 1;
-        rememberOwner(conversationId, mobile ? 'this_device' : 'desktop');
-        if (!mobile) setControlledConversationIds(current => current.filter(id => id !== conversationId));
-        if (scopeRef.current.selectedConversationId === conversationId) {
-          if (activeOpen.current?.id === conversationId) activeOpen.current = null;
-          if (draftOpeningRef.current === conversationId) setDraftOpening('');
-          resetSelectedRuntime();
-        }
+      if (result?.ok !== true || result.conversationId !== conversationId || result.mobileControlled !== mobile) {
+        throw Object.assign(new Error('remote_control_transfer_failed'), {code: 'remote_control_transfer_failed'});
       }
-      await Promise.all([refreshOpenedSessions(), refreshCatalog(),
-        scopeRef.current.selectedConversationId === conversationId ? loadMessages(conversationId) : Promise.resolve()]);
-    } finally {pendingControlChanges.delete(conversationId);}
-  }, [api, desktopId, loadMessages, pendingControlChanges, refreshCatalog, refreshOpenedSessions, rememberOwner, request, resetSelectedRuntime, setDraftOpening]);
+      openedEpoch.current += 1; // Invalidate any opened-list read made before the transfer.
+      if (sameView() && !missingConversationIds.current.has(conversationId)) {
+        rememberOwner(conversationId, mobile ? 'this_device' : 'desktop');
+        // Final Desktop receipt updates display only. Do not grant write authority via this list.
+        const updateSession = (item: OpenedConversationSession) => item.conversationId === conversationId
+          ? {...item, mobileControlled: mobile, controlledByThisDevice: mobile}
+          : item;
+        openedSessionsRef.current = openedSessionsRef.current.map(updateSession);
+        setOpenedSessions(current => current.map(updateSession));
+      }
+      if (!mobile) setControlledConversationIds(current => current.filter(id => id !== conversationId));
+
+      if (scopeRef.current.selectedConversationId === conversationId) {
+        if (activeOpen.current?.id === conversationId) activeOpen.current = null;
+        if (draftOpeningRef.current === conversationId) setDraftOpening('');
+        business.invalidate(conversationId);
+        resetSelectedRuntime();
+        // Fresh runtime or a legacy authoritative list still gates editing/sending.
+        void loadMessages(conversationId).catch(() => undefined);
+      }
+      // Slow or failed refreshes must not hold up Desktop's confirmed result.
+      void refreshOpenedSessions().catch(() => undefined);
+      void refreshCatalog().catch(() => undefined);
+      return sameView() && !missingConversationIds.current.has(conversationId) ? true : undefined;
+    } catch (cause) {
+      if (sameView()) throw cause;
+      return;
+    } finally {
+      pendingControlChanges.delete(pendingKey);
+    }
+  }, [api, business, desktopId, loadMessages, pendingControlChanges, refreshCatalog, refreshOpenedSessions, rememberOwner, request, resetSelectedRuntime, setDraftOpening]);
   const takeoverConversation = useCallback((id: string) => changeControl(id, true), [changeControl]);
   const handoffConversation = useCallback((id: string) => changeControl(id, false), [changeControl]);
 
@@ -1769,6 +1795,7 @@ function errorMessage(value: unknown): string {
   const code = errorCode(value);
   const messages: Record<string, string> = {
     remote_conversation_not_found: '会话已不存在',
+    remote_command_expired: expiredCommandNotice,
     remote_control_epoch_conflict: '会话控制状态已变化，请刷新后重新操作。',
 
     remote_client_closed: '连接被重置，正在恢复。',

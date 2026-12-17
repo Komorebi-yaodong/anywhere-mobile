@@ -47,6 +47,9 @@ function fixture() {
         hasDesktopObserver: false,
       })),
     };
+    if (method === 'conversation.takeover' || method === 'conversation.handoff') return {
+      ok: true, conversationId: params?.conversationId, mobileControlled: method === 'conversation.takeover',
+    };
     if (method === 'conversation.open') return {
       ok: true,
       conversationId: String(params?.conversationId),
@@ -249,8 +252,8 @@ describe('conversation workspace state boundaries', () => {
     f.rpc.mockImplementation((id, method, params) => {
       if (method === 'remote.status.get') return Promise.resolve({capabilities: ['remote.contract.negotiate']});
       if (method === 'remote.contract.negotiate') return Promise.resolve({selected: {major: 1, minor: 1}, capabilities: ['conversation.view.v1', 'conversation.runtime.v1', 'conversation.invalidation.v1', 'command.durable.v1'], serverEpoch: frozen.serverEpoch, limits: {eventRetention: 512, operationRetentionMs: 1800000}});
-      if (method === 'conversation.takeover') {controlled = true; return Promise.resolve({ok: true});}
-      if (method === 'conversation.handoff') {controlled = false; return Promise.resolve({ok: true});}
+      if (method === 'conversation.takeover') {controlled = true; return Promise.resolve({ok: true, conversationId: A, mobileControlled: true});}
+      if (method === 'conversation.handoff') {controlled = false; return Promise.resolve({ok: true, conversationId: A, mobileControlled: false});}
       if (method === 'conversation.view.get') return Promise.resolve({...frozen, page: {...frozen.page, conversation: {...frozen.page.conversation, conversationId: A}}, runtime: {...frozen.runtime, conversationId: A, execution: {state: 'running', operationId, phase: null}, control: {owner: controlled ? 'this_device' : 'desktop', canWrite: controlled, epoch: controlled ? 'mobile-epoch' : 'desktop-epoch'}}});
       if (method === 'conversation.request.get') return Promise.resolve({requestId: operationId, conversationId: A, text: 'same running reply', reasoning: '', terminal: false, event: 'assistant.delta', eventSequence: 4, truncated: false});
       return base(id, method, params);
@@ -387,7 +390,7 @@ describe('conversation workspace state boundaries', () => {
     const base = f.rpc.getMockImplementation()!;
     let rejectTakeover = true;
     f.rpc.mockImplementation((id, method, params) => method === 'conversation.takeover'
-      ? rejectTakeover ? Promise.reject(Object.assign(new Error('busy'), {code: 'remote_conversation_busy'})) : Promise.resolve({ok: true})
+      ? rejectTakeover ? Promise.reject(Object.assign(new Error('busy'), {code: 'remote_conversation_busy'})) : Promise.resolve({ok: true, conversationId: A, mobileControlled: true})
       : base(id, method, params));
     let root!: TestRenderer.ReactTestRenderer;
     await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
@@ -398,6 +401,73 @@ describe('conversation workspace state boundaries', () => {
     await act(async () => {await f.state.takeoverConversation(A);});
     expect(f.state.activeTurn).toMatchObject({terminal: false, requestId: 'request-workspace-fixture-0001'});
     expect(f.tracked).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it('publishes confirmed takeover without waiting for refresh, without granting write access early', async () => {
+    const f = fixture(), base = f.rpc.getMockImplementation()!;
+    const ack = deferred<unknown>(), opened = deferred<unknown>(), catalog = deferred<unknown>(), history = deferred<unknown>();
+    const row = {conversationId: A, title: A, windowId: 'fixture-window', visible: true, busy: false,
+      mobileControlled: false, controlledByThisDevice: false, hidden: false, hasDesktopObserver: true};
+    let blockReads = false;
+    f.rpc.mockImplementation((id, method, params) => {
+      if (method === 'conversation.takeover') return ack.promise;
+      if (method === 'conversation.opened.list') return blockReads ? opened.promise : Promise.resolve({ok: true, sessions: [row]});
+      if (method === 'conversation.open') return Promise.resolve({conversationId: A, mobileControlled: false, observingDesktop: true});
+      if (blockReads && method === 'conversation.list') return catalog.promise;
+      if (blockReads && method === 'conversation.messages.list') return history.promise;
+      return base(id, method, params);
+    });
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+    await act(async () => {f.state.selectConversation(A, A, 'opened');});
+    blockReads = true;
+    const results: unknown[] = [];
+    await act(async () => {
+      void f.state.takeoverConversation(A).then(result => results.push(result));
+      expect(await f.state.takeoverConversation(A)).toBeUndefined();
+    });
+    expect(results).toHaveLength(0);
+    expect(f.state.openedSessions[0].controlledByThisDevice).toBe(false);
+    expect(f.rpc.mock.calls.filter(call => call[1] === 'conversation.takeover')).toHaveLength(1);
+    await act(async () => {ack.resolve({ok: true, conversationId: A, windowId: row.windowId, mobileControlled: true});});
+    expect(results).toEqual([true]);
+    expect(f.state.openedSessions[0].controlledByThisDevice).toBe(true);
+    expect(f.state.canControlConversation(A)).toBe(false);
+    expect(f.tracked).not.toHaveBeenCalled();
+    // Catalog refresh may fail without turning the acknowledged transfer into a failed one.
+    await act(async () => {
+      catalog.reject(new Error('catalog refresh fixture'));
+      history.resolve(page(A));
+      opened.resolve({ok: true, sessions: [{...row, mobileControlled: true, controlledByThisDevice: true}]});
+    });
+    expect(f.state.canControlConversation(A)).toBe(true);
+    await act(async () => root.unmount());
+  });
+
+  it('rejects an acknowledgement for a different conversation', async () => {
+    const f = fixture(), base = f.rpc.getMockImplementation()!;
+    f.rpc.mockImplementation((id, method, params) => method === 'conversation.takeover'
+      ? Promise.resolve({ok: true, conversationId: B, mobileControlled: true}) : base(id, method, params));
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+    await act(async () => {await expect(f.state.takeoverConversation(A)).rejects.toMatchObject({code: 'remote_control_transfer_failed'});});
+    await act(async () => root.unmount());
+  });
+
+  it('does not report stale takeover confirmation after switching conversations', async () => {
+    const f = fixture(), base = f.rpc.getMockImplementation()!;
+    const ack = deferred<unknown>();
+    f.rpc.mockImplementation((id, method, params) => method === 'conversation.takeover' ? ack.promise : base(id, method, params));
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+    const results: unknown[] = [];
+    await act(async () => {f.state.selectConversation(A);});
+    await act(async () => {void f.state.takeoverConversation(A).then(result => results.push(result));});
+    await act(async () => {f.state.selectConversation(B);});
+    await act(async () => {ack.resolve({ok: true, conversationId: A, mobileControlled: true});});
+    expect(results).toEqual([undefined]);
+    expect(f.state.selectedConversationId).toBe(B);
     await act(async () => root.unmount());
   });
 

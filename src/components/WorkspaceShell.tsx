@@ -1,3 +1,4 @@
+import {expiredCommandNotice} from '../remote/controlTransferFeedback';
 import {peekSettings, readSettings, storeSettings, invalidateSettings, hydrateSettings, subscribeSettings} from '../services/settingsCache';
 import {TextInput, ActivityIndicator} from './ThemedNative';
 import React, {
@@ -174,6 +175,7 @@ function workspaceNotice(error: unknown, fallback: string): string {
 
     remote_response_too_large: 'Desktop 返回的数据过大，当前请求未完成；连接仍保留。',
     remote_response_invalid: 'Desktop 返回的数据格式异常，当前请求未完成；连接仍保留。',
+    remote_command_expired: expiredCommandNotice,
     remote_control_epoch_conflict: '会话控制状态已变化，请刷新后重新操作。',
     remote_conversation_busy: '此操作需要会话空闲，请等待本轮结束后再操作；普通配置可在生成中保存。',
     remote_control_transfer_timeout: '尚未确认控制权交接，请刷新会话后检查。',
@@ -964,14 +966,16 @@ export function WorkspaceShell({
   };
 
   const takeoverSelectedConversation = async () => {
-    if (!workspace.selectedConversationId || !connected) return;
+    const id = workspace.selectedConversationId;
+    if (!id || !connected) return;
     // Control transfer does not stop or restart an active Desktop request.
     try {
-      await workspace.takeoverConversation(workspace.selectedConversationId);
+      const confirmed = await workspace.takeoverConversation(id);
+      if (!confirmed || currentConversation.current !== id) return;
       setConfigExecutionBusy(false);
-      setNotice('');
+      setNotice('Desktop 已确认接管。');
     } catch (error) {
-      setNotice(workspaceNotice(error, '暂时无法接管会话。'));
+      if (currentConversation.current === id) setNotice(workspaceNotice(error, '暂时无法接管会话。'));
     }
   };
   const handoffSelectedConversation = async () => {
@@ -981,8 +985,7 @@ export function WorkspaceShell({
       return;
     }
     try {
-      await workspace.handoffConversation(workspace.selectedConversationId);
-      setNotice('');
+      if (await workspace.handoffConversation(workspace.selectedConversationId)) setNotice('');
     } catch (error) {
       setNotice(workspaceNotice(error, '暂时无法交还，请刷新会话后重试。'));
     }
@@ -1047,7 +1050,8 @@ export function WorkspaceShell({
   const takeoverOpenedSession = async (item: OpenedConversationSession) => {
     if (!connected) return;
     try {
-      await workspace.takeoverConversation(item.conversationId);
+      const confirmed = await workspace.takeoverConversation(item.conversationId);
+      if (!confirmed) return;
       setNotice(`已接管“${item.title || '未命名会话'}”，Desktop 将实时观察更新。`);
     } catch (error) {
       setNotice(workspaceNotice(error, '暂时无法接管会话。'));
@@ -1056,8 +1060,7 @@ export function WorkspaceShell({
   const handoffOpenedSession = async (item: OpenedConversationSession) => {
     if (!connected) return;
     try {
-      await workspace.handoffConversation(item.conversationId);
-      setNotice(`已将“${item.title || '未命名会话'}”交还 Desktop。`);
+      if (await workspace.handoffConversation(item.conversationId)) setNotice(`已将“${item.title || '未命名会话'}”交还 Desktop。`);
     } catch (error) {
       setNotice(workspaceNotice(error, '暂时无法交还，请刷新会话后重试。'));
     }
