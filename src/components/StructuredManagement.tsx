@@ -410,6 +410,7 @@ export function StructuredManagement({
         <View style={s.overlay}>
           <ScrollView
             contentContainerStyle={s.panel}
+            automaticallyAdjustKeyboardInsets
             keyboardShouldPersistTaps="handled"
           >
             <Text style={s.title}>

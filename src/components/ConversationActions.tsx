@@ -1,7 +1,7 @@
 import {useThemedStyles} from './theme';
 import {TextInput} from './ThemedNative';
 import {useEffect, useRef, useState} from 'react';
-import {Alert, Modal, Pressable, StyleSheet, Text, View} from 'react-native';
+import {Alert, KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, View} from 'react-native';
 import type {ConversationRequestState, RemoteRequest, RemoteTrackedRequest} from '../remote/api';
 import {RemoteCommandPendingError, startCommand, waitForCommand} from '../remote/commands';
 
@@ -101,7 +101,7 @@ export function ConversationActions({desktopId, conversationId, action, request,
     {text: '确认', style: destructive ? 'destructive' : 'default', onPress: () => submit()},
   ]);
   return <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-    <View style={styles.backdrop}>
+    <KeyboardAvoidingView style={styles.backdrop} enabled={!destructive && Platform.OS === 'ios'} behavior="padding">
       <View style={styles.panel}>
         <Text style={styles.title}>{title}</Text>
         {isMessageDelete && !busy && !pendingId && !finished ? <Text style={styles.subtitle}>删除后将无法找回</Text> : null}
@@ -121,15 +121,15 @@ export function ConversationActions({desktopId, conversationId, action, request,
           </Pressable>
         </View>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   </Modal>;
 }
 const baseStyles = StyleSheet.create({
   backdrop: {flex: 1, backgroundColor: 'rgba(41,39,36,0.42)', justifyContent: 'center', alignItems: 'center', padding: 24},
-  panel: {width: '100%', maxWidth: 340, paddingHorizontal: 20, paddingTop: 22, paddingBottom: 18, backgroundColor: '#FFFFFF', borderRadius: 22, borderWidth: 1, borderColor: '#E7E1D8', gap: 12},
+  panel: {width: '100%', maxWidth: 340, maxHeight: '100%', flexShrink: 1, paddingHorizontal: 20, paddingTop: 22, paddingBottom: 18, backgroundColor: '#FFFFFF', borderRadius: 22, borderWidth: 1, borderColor: '#E7E1D8', gap: 12},
   title: {color: '#292724', fontSize: 16, fontWeight: '600', textAlign: 'center'},
   subtitle: {color: '#79746C', fontSize: 14, lineHeight: 20, textAlign: 'center'},
-  input: {color: '#292724', backgroundColor: '#F2F0E9', minHeight: 76, maxHeight: 260, padding: 12, textAlignVertical: 'top', borderRadius: 14, fontSize: 15},
+  input: {color: '#292724', backgroundColor: '#F2F0E9', minHeight: 48, maxHeight: 260, flexShrink: 1, padding: 12, textAlignVertical: 'top', borderRadius: 14, fontSize: 15},
   notice: {color: '#79746C', fontSize: 12, lineHeight: 18, textAlign: 'center'},
   actions: {flexDirection: 'row', gap: 10, marginTop: 4},
   button: {flex: 1, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 15},

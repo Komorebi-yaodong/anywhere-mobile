@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -454,7 +456,7 @@ export function UsageStatistics({
         animationType="slide"
         onRequestClose={() => setPicker(null)}
       >
-        <View style={[s.modal, { backgroundColor: colors.overlay }]}>
+        <KeyboardAvoidingView style={[s.modal, { backgroundColor: colors.overlay }]} enabled={Platform.OS === 'ios'} behavior="padding">
           <View style={s.sheet}>
             <View style={s.sheetHeader}>
               <Text style={s.heading}>
@@ -473,7 +475,7 @@ export function UsageStatistics({
               </Pressable>
             </View>
             <Search value={query} onChange={setQuery} />
-            <ScrollView keyboardShouldPersistTaps="handled">
+            <ScrollView style={s.sheetScroll} keyboardShouldPersistTaps="handled">
               {[{ value: '', label: '全部' }, ...choices]
                 .filter(
                   item =>
@@ -502,7 +504,7 @@ export function UsageStatistics({
                 ))}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </ScrollView>
   );
@@ -580,9 +582,12 @@ const styles = StyleSheet.create({
     padding: 22,
     paddingBottom: 32,
     maxHeight: '75%',
+    minHeight: 0,
+    flexShrink: 1,
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
   },
+  sheetScroll: { minHeight: 0, flexShrink: 1 },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',

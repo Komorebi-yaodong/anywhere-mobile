@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Text, TextInput } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { TaskSettings } from '../src/components/TaskSettings';
 import { runTitle, type ScriptRun } from '../src/domain/taskScript';
@@ -307,6 +307,22 @@ it('does not downgrade an existing script or send unknown operations to an older
     expect(f.byText('脚本触发')).toHaveLength(0);
     expect(f.api.mock.calls.some(call => call[2]?.view)).toBe(false);
     expect(f.mutations).toHaveLength(0);
+  } finally {
+    await f.unmount();
+  }
+});
+
+it('keeps task fields in a shrinkable, keyboard-inset-aware scroll viewport', async () => {
+  const f = await mount();
+  try {
+    await f.press('新建定时任务');
+    const scroll = () => f.root.root.findAllByType(ScrollView)
+      .find(node => node.props.automaticallyAdjustKeyboardInsets === true);
+    expect(StyleSheet.flatten(scroll()?.props.style)).toMatchObject({flexShrink: 1, minHeight: 0});
+    expect(scroll()?.findAllByType(TextInput).some(node => node.props.multiline)).toBe(true);
+    expect(scroll()?.findAllByType(TextInput).some(node => node.props.placeholder === 'HH:mm')).toBe(true);
+    await f.press('关闭');
+    expect(scroll()).toBeUndefined();
   } finally {
     await f.unmount();
   }
