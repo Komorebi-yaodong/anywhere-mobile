@@ -10,6 +10,28 @@ export type MarkdownNode = {
 };
 
 const parser = new MarkdownIt({html: false, linkify: true, breaks: true, typographer: false});
+// CJK prose commonly has no spaces around **“quoted text”**. CommonMark
+// sees punctuation flanked by letters and leaves the stars literal. Only
+// relax those two boundaries; use the usual pair balancer (not a text regex
+// that could rewrite code, TeX, escaped stars or unbalanced delimiters).
+const cjkLetter = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/;
+parser.inline.ruler.before('emphasis', 'cjk_quoted_strong', (state, silent) => {
+  const i = state.pos;
+  if (silent || !state.src.startsWith('**', i)) return false;
+  const scanned = state.scanDelims(i, true);
+  if (scanned.length !== 2) return false;
+  const before = state.src[i - 1] || '', after = state.src[i + 2] || '';
+  const open = cjkLetter.test(before) && /[“‘「『《（【]/.test(after);
+  const close = /[”’」』》）】]/.test(before) && cjkLetter.test(after);
+  if (!open && !close) return false;
+  for (let n = 0; n < 2; n++) {
+    state.push('text', '', 0).content = '*';
+    state.delimiters.push({marker: 42, length: 2, token: state.tokens.length - 1, end: -1,
+      open: open || scanned.can_open, close: close || scanned.can_close});
+  }
+  state.pos += 2;
+  return true;
+});
 // Math is tokenized before escape/text rules, so Markdown punctuation in a
 // formula is not mistaken for emphasis, escapes or a list. Code remains literal.
 parser.inline.ruler.before('escape', 'conversation_math', (state, silent) => {
@@ -24,6 +46,9 @@ parser.inline.ruler.before('escape', 'conversation_math', (state, silent) => {
   if (end <= start + opening.length || end >= state.posMax) return false;
   const body = state.src.slice(start + opening.length, end);
   if (opening === '$' && (/\s$/.test(body) || /^\d/.test(state.src[end + 1] || ''))) return false;
+  // A price immediately followed by Chinese prose must not consume the
+  // opening dollar of a later expression ("$19.99，代入$x$").
+  if (opening === '$' && /^\d+(?:[.,]\d+)*(?:\s*[，。；：！？、\u3400-\u9fff]|\s+[A-Za-z]{2,}\b)/.test(body)) return false;
   if (!silent) {
     const token = state.push('math_inline', '', 0);
     token.content = `${opening}${body}${closing}`;

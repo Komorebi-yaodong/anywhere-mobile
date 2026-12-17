@@ -1,20 +1,20 @@
 import {useThemedStyles, useTheme} from './theme';
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useMemo, useState} from 'react';
 import {Linking, ScrollView, StyleSheet, Text, View, type TextStyle} from 'react-native';
-import {MathRenderer, MathText, type RenderResult} from 'react-native-latex-text';
-import {SvgXml} from 'react-native-svg';
+import {MarkdownFormula} from './MarkdownFormula';
 import {parseMarkdown, safeMarkdownLink, type MarkdownNode} from './markdownParser';
 
 import {MarkdownCodeBlock} from './MarkdownCodeBlock';
 
 const C = {text: '#292724', muted: '#79746C', line: '#DDD6CB', code: '#EAE5DC', primary: '#C96849', header: '#EDE8DE'};
 
-function InlineNodes({nodes}: {nodes: MarkdownNode[]}) {
+function InlineNodes({nodes, color, width, fontSize}: {nodes: MarkdownNode[]; color: string; width: number; fontSize: number}) {
   const styles = useThemedStyles(baseStyles);
   return <>{nodes.map((node, index) => {
     const key = `${node.type}-${index}`;
-    const children = <InlineNodes nodes={node.children} />;
+    const children = <InlineNodes nodes={node.children} color={color} width={width} fontSize={fontSize} />;
     switch (node.type) {
+      case 'math_inline': return <MarkdownFormula key={key} inline content={node.content} color={color} availableWidth={width} fontSize={fontSize} />;
       case 'strong': return <Text key={key} style={styles.bold}>{children}</Text>;
       case 'em': return <Text key={key} style={styles.italic}>{children}</Text>;
       case 's': return <Text key={key} style={styles.strike}>{children}</Text>;
@@ -32,84 +32,28 @@ function InlineNodes({nodes}: {nodes: MarkdownNode[]}) {
 function hasMath(nodes: MarkdownNode[]): boolean {
   return nodes.some(node => node.type === 'math_inline' || hasMath(node.children));
 }
-function mathSource(nodes: MarkdownNode[]): string {
-  return nodes.map(node => {
-    const value = node.children.length ? mathSource(node.children) : node.content;
-    if (node.type === 'strong') return `**${value}**`;
-    if (node.type === 'em') return `*${value}*`;
-    if (node.type === 'code_inline') return `\`${value}\``;
-    if (node.type === 'softbreak' || node.type === 'hardbreak') return '\n';
-    return value;
-  }).join('');
-}
 function Paragraph({nodes, color, style}: {nodes: MarkdownNode[]; color: string; style?: TextStyle}) {
   const styles = useThemedStyles(baseStyles);
-  // Preserve the existing MathText engine for mixed prose/formulas. Fences and
-  // inline code have separate tokens and can never activate this path alone.
-  if (hasMath(nodes)) return <MathText content={mathSource(nodes)} textColor={color} fontSize={style?.fontSize || 15} baseMathSize={10} lineHeight={1.5} viewStyle={styles.math} />;
-  return <Text selectable style={[styles.text, {color}, style]}><InlineNodes nodes={nodes} /></Text>;
+  const [width, setWidth] = useState(0);
+  const math = hasMath(nodes);
+  const paragraph = <Text selectable style={[styles.text, {color}, style, math && {lineHeight: undefined}]}>
+    <InlineNodes nodes={nodes} color={color} width={width} fontSize={style?.fontSize || 15} />
+  </Text>;
+  // Measure the actual list item/table cell, not the device screen. The one
+  // native Text paragraph owns wrapping, emphasis, links and inline views.
+  return math ? <View style={styles.mathColumn} onLayout={event => setWidth(event.nativeEvent.layout.width)}>{paragraph}</View> : paragraph;
 }
 function tableRows(node: MarkdownNode): MarkdownNode[] {
   return node.children.flatMap(child => child.type === 'tr' ? [child] : tableRows(child));
 }
-const displayMathScale = 7;
-const displayMathGutter = 4;
-
-type DisplayMathLayout = {width: number; height: number; scale: number};
-
-/** Strip Markdown display delimiters before asking MathJax for the SVG. */
-export function displayMathLatex(value: string): string {
-  const source = String(value || '').trim();
-  if (source.startsWith('$$') && source.endsWith('$$')) return source.slice(2, -2).trim();
-  if (source.startsWith('\\[') && source.endsWith('\\]')) return source.slice(2, -2).trim();
-  return source;
-}
-
-/** Use actual SVG dimensions—not characters—to keep a display formula inside its card. */
-export function fitDisplayMath(result: Pick<RenderResult, 'width' | 'height'>, availableWidth: number): DisplayMathLayout | null {
-  const rawWidth = Number(result.width) * displayMathScale;
-  const rawHeight = Number(result.height) * displayMathScale;
-  const limit = Math.max(0, Number(availableWidth) - displayMathGutter);
-  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0 || limit <= 0) return null;
-  const scale = Math.min(1, limit / rawWidth);
-  return {width: rawWidth * scale, height: rawHeight * scale, scale};
-}
-
 function AdaptiveMathBlock({content, color}: {content: string; color: string}) {
   const styles = useThemedStyles(baseStyles);
-  const latex = displayMathLatex(content);
-  const [availableWidth, setAvailableWidth] = useState(0);
-  const [rendered, setRendered] = useState<RenderResult | null>(null);
-  const revision = useRef(0);
-  useEffect(() => {
-    const current = ++revision.current;
-    setRendered(null);
-    if (!latex) return;
-    MathRenderer.Render(latex, result => {
-      if (revision.current !== current || !Number.isFinite(Number(result.width)) || !Number.isFinite(Number(result.height))) return;
-      setRendered(result);
-    }, {color});
-    return () => { revision.current += 1; };
-  }, [color, latex]);
-  const layout = rendered ? fitDisplayMath(rendered, availableWidth) : null;
-  return <View
-    accessibilityLabel="自适应块级公式"
-    testID="自适应块级公式容器"
-    style={styles.displayMathFrame}
-    onLayout={event => {
-      const width = Math.max(0, event.nativeEvent.layout.width);
-      setAvailableWidth(current => Math.abs(current - width) > 0.5 ? width : current);
-    }}
-  >
-    {layout && rendered ? <SvgXml
-      testID="自适应公式 SVG"
-      xml={rendered.svg}
-      width={layout.width}
-      height={layout.height}
-    /> : <Text style={[styles.mathLoading, {color}]}>公式加载中…</Text>}
+  const [width, setWidth] = useState(0);
+  return <View accessibilityLabel="自适应块级公式" testID="自适应块级公式容器" style={styles.displayMathFrame}
+    onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+    <MarkdownFormula content={content} color={color} availableWidth={width} />
   </View>;
 }
-
 
 function Table({node, color}: {node: MarkdownNode; color: string}) {
   const styles = useThemedStyles(baseStyles);
@@ -169,9 +113,9 @@ const baseStyles = StyleSheet.create({
   text: {fontSize: 15, lineHeight: 23, flexGrow: 0, flexShrink: 0},
   bold: {fontWeight: '800'}, italic: {fontStyle: 'italic'}, strike: {textDecorationLine: 'line-through'},
   inlineCode: {fontFamily: 'monospace', fontSize: 13, color: '#80533E', backgroundColor: C.code},
-  link: {color: C.primary, textDecorationLine: 'underline'}, math: {marginVertical: 2, maxWidth: '100%'},
+  link: {color: C.primary, textDecorationLine: 'underline'},
+  mathColumn: {maxWidth: '100%', minWidth: 0, alignSelf: 'stretch'},
   displayMathFrame: {width: '100%', maxWidth: '100%', minWidth: 0, minHeight: 24, marginVertical: 2, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
-  mathLoading: {fontSize: 12, lineHeight: 20, opacity: 0.55},
   quote: {minWidth: 0, flexGrow: 0, flexShrink: 0, borderLeftWidth: 3, borderLeftColor: C.line, paddingLeft: 10, gap: 7},
   list: {minWidth: 0, flexGrow: 0, flexShrink: 0, gap: 5}, listRow: {flexDirection: 'row', alignItems: 'flex-start', flexGrow: 0, flexShrink: 0, gap: 7}, marker: {minWidth: 20, fontSize: 15, lineHeight: 23}, listBody: {flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: 5},
   rule: {height: 1, backgroundColor: C.line, marginVertical: 4},

@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useImperativeHandle, useMemo, useRef} from 'react';
-import {ScrollView, View, type StyleProp, type ViewStyle} from 'react-native';
+import {Platform, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle} from 'react-native';
 import type {RemoteMessage} from '../remote/api';
 import {createConversationScrollController} from './conversationScroll';
 
@@ -14,6 +14,20 @@ export type ConversationMessageListHandle = {
 
 type RowLayout = {y: number; height: number};
 type Anchor = {id: string; displacement: number};
+
+// Anchor the native scroll origin at the newest edge. Counter-transform the
+// *whole* content rather than reversing the array: row y, accessibility order,
+// header/footer, and short, top-aligned transcripts stay chronological.
+const sheet = StyleSheet.create({
+  invert: Platform.OS === 'android' ? {transform: [{scale: -1}]} : {transform: [{scaleY: -1}]},
+  fill: {flexGrow: 1},
+});
+// Mirrors the Android inverted-list scrollbar fix in RN VirtualizedList.
+const nativeInvertedProps = {isInvertedVirtualizedList: true};
+function fromOppositeEdge(offset: number, height: number, viewport: number) {
+  const max = Math.max(0, height - viewport);
+  return Math.max(0, Math.min(max, max - offset));
+}
 
 /**
  * Mount every ALREADY LOADED row. A dynamic tool/reasoning height must not
@@ -37,6 +51,7 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   rows.current = messages;
   const layouts = useRef(new Map<string, RowLayout>());
   const geometry = useRef({offset: 0, viewport: 0, height: 0, interacting: false});
+  const userMomentum = useRef(false);
   const anchor = useRef<Anchor | undefined>(undefined);
   const anchorFrame = useRef<number | undefined>(undefined);
   const navigationTarget = useRef<number | undefined>(undefined);
@@ -44,10 +59,14 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   pinnedCallback.current = onPinnedChange;
   const scroll = useMemo(() => createConversationScrollController({
     scheduler: {request: requestAnimationFrame, cancel: cancelAnimationFrame},
-    scrollToEnd: (animated, offset) => {
-      geometry.current.offset = offset;
-      navigationTarget.current = animated ? offset : undefined;
-      host.current?.scrollTo({y: offset, animated});
+    scrollToEnd: animated => {
+      // At native offset zero a changing height already keeps the newest edge
+      // pinned. Do not send stale JS offsets for each history/formula/image.
+      if (!animated && geometry.current.offset <= 1) return;
+      userMomentum.current = false;
+      geometry.current.offset = 0;
+      navigationTarget.current = animated ? 0 : undefined;
+      host.current?.scrollTo({y: 0, animated});
     },
     onPinnedChange: pinned => pinnedCallback.current(pinned),
   }), []);
@@ -58,7 +77,8 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   }, []);
 
   const captureAnchor = useCallback(() => {
-    const offset = geometry.current.offset;
+    const g = geometry.current;
+    const offset = fromOppositeEdge(g.offset, g.height, g.viewport);
     const visible = rows.current.find(message => {
       const layout = layouts.current.get(message.uiMessageId);
       return layout && layout.y + layout.height > offset + 1;
@@ -74,8 +94,7 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       const saved = anchor.current;
       const layout = saved && layouts.current.get(saved.id);
       if (!saved || !layout || scroll.pinned || geometry.current.interacting) return;
-      const maxOffset = Math.max(0, geometry.current.height - geometry.current.viewport);
-      const offset = Math.max(0, Math.min(maxOffset, layout.y - saved.displacement));
+      const offset = fromOppositeEdge(layout.y - saved.displacement, geometry.current.height, geometry.current.viewport);
       if (Math.abs(offset - geometry.current.offset) > 1) {
         geometry.current.offset = offset;
         host.current?.scrollTo({y: offset, animated: false});
@@ -86,6 +105,7 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   const beforeLayoutChange = useCallback(() => {
     cancelAnchorFrame();
     captureAnchor();
+    userMomentum.current = false;
     navigationTarget.current = undefined;
     geometry.current.interacting = false;
     scroll.leaveBottom();
@@ -96,7 +116,8 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
     scroll.leaveBottom();
     anchor.current = undefined;
     geometry.current.interacting = false;
-    geometry.current.offset = Math.max(0, Math.min(offset, Math.max(0, geometry.current.height - geometry.current.viewport)));
+    userMomentum.current = false;
+    geometry.current.offset = fromOppositeEdge(offset, geometry.current.height, geometry.current.viewport);
     navigationTarget.current = geometry.current.offset;
     host.current?.scrollTo({y: geometry.current.offset, animated: true});
   }, [cancelAnchorFrame, scroll]);
@@ -107,13 +128,14 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       cancelAnchorFrame();
       anchor.current = undefined;
       geometry.current.interacting = false;
-      geometry.current.offset = Math.max(0, geometry.current.height - geometry.current.viewport);
+      userMomentum.current = false;
       scroll.jumpToBottom(true);
     },
     adjacent: direction => {
       const currentRows = rows.current;
       if (!currentRows.length) return;
-      const offset = geometry.current.offset;
+      const g = geometry.current;
+      const offset = fromOppositeEdge(g.offset, g.height, g.viewport);
       const visible = currentRows.findIndex(message => {
         const layout = layouts.current.get(message.uiMessageId);
         return layout && layout.y + layout.height > offset + 1;
@@ -146,26 +168,28 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   return <MessageLayoutInteractionContext.Provider value={beforeLayoutChange}>
     <ScrollView
       ref={host}
+      {...nativeInvertedProps}
       accessibilityLabel="聊天消息列表"
-      style={style}
-      contentContainerStyle={contentContainerStyle}
+      style={[style, sheet.invert]}
+      contentContainerStyle={[sheet.fill, contentContainerStyle, sheet.invert]}
       keyboardShouldPersistTaps="handled"
       keyboardDismissMode="on-drag"
       nestedScrollEnabled
       removeClippedSubviews={false}
       scrollEventThrottle={16}
-      onScrollBeginDrag={beginDrag}
+      onScrollBeginDrag={() => { userMomentum.current = true; beginDrag(); }}
       onScrollEndDrag={endDrag}
-      onMomentumScrollBegin={() => { if (navigationTarget.current === undefined) beginDrag(); }}
-      onMomentumScrollEnd={() => { navigationTarget.current = undefined; endDrag(); }}
+      onMomentumScrollBegin={() => { if (userMomentum.current && navigationTarget.current === undefined) beginDrag(); }}
+      onMomentumScrollEnd={() => { navigationTarget.current = undefined; if (userMomentum.current) endDrag(); userMomentum.current = false; }}
       onScroll={event => {
         const {contentOffset, layoutMeasurement, contentSize} = event.nativeEvent;
         if (geometry.current.interacting && Math.abs(contentOffset.y - geometry.current.offset) >= 1) onUserScroll?.();
         geometry.current.offset = contentOffset.y;
         geometry.current.viewport = layoutMeasurement.height;
-        scroll.onScroll(contentOffset.y, layoutMeasurement.height, contentSize.height);
+        const logical = fromOppositeEdge(contentOffset.y, contentSize.height, layoutMeasurement.height);
+        scroll.onScroll(logical, layoutMeasurement.height, contentSize.height);
 
-        if (geometry.current.interacting && contentOffset.y < 80 && hasOlder) onOlder?.();
+        if (geometry.current.interacting && logical < 80 && hasOlder) onOlder?.();
         if (navigationTarget.current !== undefined) {
           if (Math.abs(contentOffset.y - navigationTarget.current) > 1) return;
           navigationTarget.current = undefined;

@@ -1,7 +1,8 @@
 import React from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
 import {Linking, ScrollView, StyleSheet, Text} from 'react-native';
-import {fitDisplayMath, NativeMarkdown} from '../src/components/NativeMarkdown';
+import {NativeMarkdown} from '../src/components/NativeMarkdown';
+import {formulaBody, formulaLayout, MarkdownFormula} from '../src/components/MarkdownFormula';
 import {parseMarkdown, safeMarkdownLink, type MarkdownNode} from '../src/components/markdownParser';
 import {parseConversationContent} from '../src/components/conversationMediaMarkup';
 
@@ -126,39 +127,57 @@ it('preserves formulas without treating code or literal currency as math', async
   expect(nodes.filter(node => node.type === 'math_block')).toHaveLength(2);
   expect(nodes.some(node => node.type === 'code_inline' && node.content === '$code$')).toBe(true);
   const root = await render(source);
-  expect(root.root.findAllByType(Text).some(node => node.props.children === '**Result** $x_1 + y$')).toBe(true);
+  expect(JSON.stringify(root.toJSON())).not.toContain('**Result**');
+  expect(root.root.findAllByType(MarkdownFormula)).toHaveLength(3);
   await act(async () => root.unmount());
 });
 
-it('fits display formulas to the measured message width without shrinking short formulas', async () => {
-  expect(fitDisplayMath({width: 100, height: 4}, 300)).toEqual({width: 296, height: 11.84, scale: 296 / 700});
-  expect(fitDisplayMath({width: 10, height: 4}, 300)).toEqual({width: 70, height: 28, scale: 1});
-  expect(fitDisplayMath({width: 10, height: 4}, 0)).toBeNull();
-  const {MathRenderer} = require('react-native-latex-text');
+it('keeps mixed CJK prose, bold, hyperlinks, literal code and inline math in one native text flow', async () => {
+  const value = '- **结果 \\(x_1\\)**：见[说明](https://example.com)。凸显**“两项”**特点。 `$code$`，价格 $5 和 $10。';
+  const root = await render(value);
+  const para = root.root.findAllByType(Text).find(node => node.props.selectable && node.findAllByType(MarkdownFormula).length)!;
+  const formula = para.findByType(MarkdownFormula);
+  expect(formula.props).toMatchObject({inline: true, content: '\\(x_1\\)'});
+  expect(para.findAllByType(Text).some(node => StyleSheet.flatten(node.props.style)?.fontWeight === '800' && node.findAllByType(MarkdownFormula).length === 1)).toBe(true);
+  expect(para.findAllByType(Text).some(node => typeof node.props.onPress === 'function')).toBe(true);
+  expect(JSON.stringify(root.toJSON())).not.toContain('**');
+  expect(JSON.stringify(root.toJSON())).toContain('$code$');
+  expect(JSON.stringify(root.toJSON())).toContain('$5 和 $10');
+  await act(async () => root.unmount());
+});
 
+it('keeps original sizing for short math and gives very long math its own readable viewport', async () => {
+  const {MathRenderer} = require('react-native-latex-text');
   MathRenderer.Render.mockReset();
-  MathRenderer.Render.mockImplementation((latex: string, done: (result: {svg: string; width: number; height: number}) => void) => {
-    done({svg: `<svg data-latex="${latex}"/>`, width: latex.includes('Attention') ? 100 : 10, height: 4});
-  });
-  const root = await render('$$\\operatorname{Attention}(Q,K,V)=\\operatorname{softmax}(QK^T/\\sqrt{d_k})V$$\n\n$$x^2$$');
-  const blocks = root.root.findAll(node => node.props.testID === '自适应块级公式容器' && typeof node.props.onLayout === 'function');
-  expect(blocks.length).toBeGreaterThanOrEqual(2);
-  await act(async () => blocks.forEach(node => node.props.onLayout({nativeEvent: {layout: {width: 300}}})));
-  expect(MathRenderer.Render.mock.calls.map((call: unknown[]) => call[0])).toEqual([
-    '\\operatorname{Attention}(Q,K,V)=\\operatorname{softmax}(QK^T/\\sqrt{d_k})V', 'x^2',
-  ]);
-  const svgs = root.root.findAll(node => node.props.testID === '自适应公式 SVG');
-  expect(svgs.some(node => node.props.xml.includes('Attention') && node.props.width <= 296 && node.props.height < 28)).toBe(true);
-  expect(svgs.some(node => node.props.xml.includes('x^2') && node.props.width === 70 && node.props.height === 28)).toBe(true);
+  MathRenderer.Render.mockImplementation((latex: string, done: (result: {svg: string; width: number; height: number}) => void) => done({svg: '<svg/>', width: latex.includes('long') ? 100 : 10, height: 4}));
+  expect(formulaBody('$$x$$')).toBe('x');
+  expect(formulaBody('\\[x\\]')).toBe('x');
+  expect(formulaBody('$x$')).toBe('x');
+  expect(formulaLayout({width: 45, height: 4}, 300, 7)).toMatchObject({width: 300, scrollable: false});
+  expect(formulaLayout({width: 0, height: 4}, 280, 7)).toBeNull();
+  const root = await render('前 $long_1$ 后。\n\n$$long_2$$\n\n$$x^2$$');
+  const columns = root.root.findAll(node => node.props.onLayout && node.findAllByType(MarkdownFormula).length === 1);
+  await act(async () => columns.forEach(node => node.props.onLayout({nativeEvent: {layout: {width: 280}}})));
+  expect(MathRenderer.Render.mock.calls.map((c: string[]) => c[0])).toEqual(['\\textstyle long_1', 'long_2', 'x^2']);
+  const scrolls = root.root.findAllByType(ScrollView).filter(node => node.props.horizontal);
+  expect(scrolls).toHaveLength(2);
+  expect(scrolls.map(s => StyleSheet.flatten(s.props.style).width)).toEqual([278, 278]);
+  expect(scrolls.every(s => s.findAll(n => n.props.testID === '公式 SVG').some(n => n.props.width === 1400))).toBe(true);
+  expect(root.root.findAll(n => n.props.testID === '公式 SVG').some(n => n.props.width === 140)).toBe(true);
   const beforeCalls = MathRenderer.Render.mock.calls.length;
-  await act(async () => blocks.forEach(node => node.props.onLayout({nativeEvent: {layout: {width: 180}}})));
-  const narrowed = root.root.findAll(node => node.props.testID === '自适应公式 SVG');
-  expect(narrowed.some(node => node.props.xml.includes('Attention') && node.props.width <= 176)).toBe(true);
+  await act(async () => columns.forEach(node => node.props.onLayout({nativeEvent: {layout: {width: 180}}})));
+  expect(root.root.findAllByType(ScrollView).every(s => StyleSheet.flatten(s.props.style).width === 178)).toBe(true);
   expect(MathRenderer.Render.mock.calls).toHaveLength(beforeCalls);
   MathRenderer.Render.mockReset();
   await act(async () => root.unmount());
 });
 
+it('does not consume the next formula after an unspaced CJK price and never reparses literal examples', () => {
+  const nodes = flatten(parseMarkdown('先看$19.99，代入$x$，再取$2+2$。\n\n`**“示例”** $5$`\n\n```tex\n$x$\n```'));
+  expect(nodes.filter(n => n.type === 'math_inline').map(n => n.content)).toEqual(['$x$', '$2+2$']);
+  expect(nodes.some(n => n.type === 'text' && n.content.includes('$19.99'))).toBe(true);
+  expect(nodes.some(n => n.type === 'code_inline' && n.content === '**“示例”** $5$')).toBe(true);
+});
 
 it('never executes raw HTML or opens unsafe/local URLs', async () => {
   // eslint-disable-next-line no-script-url -- adversarial message fixture, never executed.

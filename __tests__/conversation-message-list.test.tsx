@@ -83,7 +83,7 @@ test('loads earlier history when the user scrolls to the top, not on initial lay
  const onOlder = jest.fn(); let root!: TestRenderer.ReactTestRenderer;
  await act(async () => {root = TestRenderer.create(<ConversationMessageList messages={[message(1)]} renderMessage={row => <Text>{String(row.payload.content)}</Text>} onPinnedChange={() => {}} hasOlder onOlder={onOlder} />);});
  const outer = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
- const event = {nativeEvent: {contentOffset: {y: 0}, layoutMeasurement: {height: 400}, contentSize: {height: 2000}}};
+ const event = {nativeEvent: {contentOffset: {y: 1600}, layoutMeasurement: {height: 400}, contentSize: {height: 2000}}};
  await act(async () => outer.props.onScroll(event)); expect(onOlder).not.toHaveBeenCalled();
  await act(async () => {outer.props.onScrollBeginDrag(); outer.props.onScroll(event);}); expect(onOlder).toHaveBeenCalledTimes(1);
  await act(async () => root.unmount());
@@ -108,9 +108,9 @@ test('the supplied directory code block cannot replace the following loaded mess
   await flushFrames();
   for (let index = 1; index < 8; index++) expect(JSON.stringify(root.toJSON())).toContain(`tail-fixture-${index}`);
   await act(async () => {handle.current!.top(); handle.current!.adjacent(1);});
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 450, animated: true});
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 200, animated: true});
   await act(async () => handle.current!.bottom());
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 650, animated: true});
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 0, animated: true});
   await act(async () => root.update(<ConversationMessageList ref={handle} messages={[...rows, message(8)]} onPinnedChange={() => {}} renderMessage={renderMessage} />));
   expect(root.root.findAll(node => node.props.testID === 'message-row-ui-7' && node.props.onLayout)[0]).toBe(tail);
   expect(JSON.stringify(root.toJSON())).toContain('tail-fixture-8');
@@ -124,7 +124,7 @@ test('all loaded rows remain mounted when expanding an earlier tool; measured ta
   await flushFrames();
   await act(async () => {
     f.outer().props.onScrollBeginDrag();
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 250}, layoutMeasurement: {height: 500}, contentSize: {height: 8000}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 7250}, layoutMeasurement: {height: 500}, contentSize: {height: 8000}}});
     f.outer().props.onScrollEndDrag();
   });
   mockScrollTo.mockClear();
@@ -139,11 +139,11 @@ test('all loaded rows remain mounted when expanding an earlier tool; measured ta
   expect(f.rowHost(79)).toBe(tailBefore);
   expect(f.root.root.findAllByType(Text).some(node => node.props.children === 'tail-fixture-79')).toBe(true);
   expect(f.unmount).not.toHaveBeenCalled();
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 434, animated: false});
+  expect(mockScrollTo).not.toHaveBeenCalled(); // Growth above the anchor leaves its native tail offset unchanged.
   await act(async () => f.handle.current!.adjacent(1));
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 484, animated: true});
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 7200, animated: true});
   await act(async () => f.handle.current!.bottom());
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 7684, animated: true});
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 0, animated: true});
   const inner = f.root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === 'inner-tool-scroll')!;
   expect(inner.props.style).toMatchObject({height: 184, flexGrow: 0});
   expect(inner.props.nestedScrollEnabled).toBe(true);
@@ -158,6 +158,7 @@ test('expansion cancels a queued bottom follow and collapse does not steal readi
   expect(f.pinned).toHaveBeenLastCalledWith(false);
   await act(async () => {
     f.rowHost(0).props.onLayout({nativeEvent: {layout: {y: 0, height: 284}}});
+    for (let i = 1; i < 80; i++) f.rowHost(i).props.onLayout({nativeEvent: {layout: {y: i * 100 + 184, height: 100}}});
     f.outer().props.onContentSizeChange(390, 8184);
   });
   await flushFrames();
@@ -165,6 +166,7 @@ test('expansion cancels a queued bottom follow and collapse does not steal readi
   await act(async () => f.root.root.findAll(node => node.props.accessibilityLabel === 'expand-first-tool' && node.props.onPress)[0].props.onPress());
   await act(async () => {
     f.rowHost(0).props.onLayout({nativeEvent: {layout: {y: 0, height: 100}}});
+    for (let i = 1; i < 80; i++) f.rowHost(i).props.onLayout({nativeEvent: {layout: {y: i * 100, height: 100}}});
     f.outer().props.onContentSizeChange(390, 8000);
   });
   await flushFrames();
@@ -179,11 +181,11 @@ test('navigation animation does not capture an intermediate reading anchor befor
   await flushFrames();
   await act(async () => f.handle.current!.top());
   await act(async () => f.handle.current!.adjacent(1));
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 100, animated: true});
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 400, animated: true});
   await act(async () => {
     f.outer().props.onMomentumScrollBegin();
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 40}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 100}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 460}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 400}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
     f.outer().props.onMomentumScrollEnd();
   });
   mockScrollTo.mockClear();
@@ -194,7 +196,7 @@ test('navigation animation does not capture an intermediate reading anchor befor
     f.outer().props.onContentSizeChange(390, 1184);
   });
   await flushFrames();
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 284, animated: false});
+  expect(mockScrollTo).not.toHaveBeenCalled(); // The expanded row is above the visible reading anchor.
   await act(async () => f.root.unmount());
 });
 
@@ -207,14 +209,14 @@ test('bottom navigation animation keeps follow enabled instead of simulating a u
   await act(async () => f.handle.current!.bottom());
   await act(async () => {
     f.outer().props.onMomentumScrollBegin();
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 200}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 500}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 300}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 0}, layoutMeasurement: {height: 500}, contentSize: {height: 1000}}});
     f.outer().props.onMomentumScrollEnd();
     f.outer().props.onContentSizeChange(390, 1100);
   });
   await flushFrames();
   expect(f.pinned).toHaveBeenLastCalledWith(true);
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 600, animated: false});
+  expect(mockScrollTo.mock.calls).toEqual([[{y: 0, animated: true}]]);
   await act(async () => f.root.unmount());
 });
 
@@ -224,7 +226,7 @@ test('prepending loaded older history anchors the same visible real message', as
   await flushFrames();
   await act(async () => {
     f.outer().props.onScrollBeginDrag();
-    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 80}, layoutMeasurement: {height: 300}, contentSize: {height: 600}}});
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 220}, layoutMeasurement: {height: 300}, contentSize: {height: 600}}});
     f.outer().props.onScrollEndDrag();
   });
   mockScrollTo.mockClear();
@@ -236,8 +238,39 @@ test('prepending loaded older history anchors the same visible real message', as
     f.outer().props.onContentSizeChange(390, 700);
   });
   await flushFrames();
-  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 180, animated: false});
+  expect(mockScrollTo).not.toHaveBeenCalled(); // Prepending older history keeps the same physical offset.
   expect(f.rowHost(3)).toBe(before);
   expect(f.unmount).not.toHaveBeenCalled();
+  await act(async () => f.root.unmount());
+});
+
+test('open pins natively with no scroll commands across alternating history, formula and media sizes', async () => {
+  const f = await fixture(12);
+  const outer = f.outer();
+  for (const height of [1200, 2260, 1480, 2240, 2340]) {
+    await act(async () => {
+      outer.props.onContentSizeChange(320, height);
+      outer.props.onMomentumScrollBegin(); // Android may emit this without a user drag.
+      outer.props.onScroll({nativeEvent: {contentOffset: {y: 0}, layoutMeasurement: {height: 500}, contentSize: {height}}});
+      outer.props.onMomentumScrollEnd();
+    });
+    await flushFrames();
+  }
+  expect(mockScrollTo).not.toHaveBeenCalled();
+  expect(f.pinned).not.toHaveBeenCalled();
+  await act(async () => f.root.unmount());
+});
+
+test('a reader who scrolled up keeps their anchor when content below it changes', async () => {
+  const f = await fixture(12);
+  await flushFrames();
+  await act(async () => {
+    f.outer().props.onScrollBeginDrag();
+    f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 500}, layoutMeasurement: {height: 500}, contentSize: {height: 1200}}});
+    f.outer().props.onScrollEndDrag();
+    f.outer().props.onContentSizeChange(320, 1470);
+  });
+  await flushFrames();
+  expect(mockScrollTo).toHaveBeenLastCalledWith({y: 770, animated: false});
   await act(async () => f.root.unmount());
 });
