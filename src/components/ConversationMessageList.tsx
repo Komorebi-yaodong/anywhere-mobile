@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useImperativeHandle, useMemo, useRef} from 'react';
-import {Platform, ScrollView, StyleSheet, View, type StyleProp, type ViewStyle} from 'react-native';
+import {Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle} from 'react-native';
 import type {RemoteMessage} from '../remote/api';
 import {createConversationScrollController} from './conversationScroll';
 
@@ -8,7 +8,7 @@ export const MessageLayoutInteractionContext = React.createContext<() => void>((
 
 export type ConversationMessageListHandle = {
   top: () => void;
-  bottom: () => void;
+  bottom: (animated?: boolean) => void;
   adjacent: (direction: -1 | 1) => void;
 };
 
@@ -52,6 +52,7 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   const layouts = useRef(new Map<string, RowLayout>());
   const geometry = useRef({offset: 0, viewport: 0, height: 0, interacting: false});
   const userMomentum = useRef(false);
+  const lastScrollViewport = useRef<number | undefined>(undefined);
   const anchor = useRef<Anchor | undefined>(undefined);
   const anchorFrame = useRef<number | undefined>(undefined);
   const navigationTarget = useRef<number | undefined>(undefined);
@@ -124,12 +125,12 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
 
   useImperativeHandle(ref, () => ({
     top: () => moveTo(0),
-    bottom: () => {
+    bottom: (animated = true) => {
       cancelAnchorFrame();
       anchor.current = undefined;
       geometry.current.interacting = false;
       userMomentum.current = false;
-      scroll.jumpToBottom(true);
+      scroll.jumpToBottom(animated);
     },
     adjacent: direction => {
       const currentRows = rows.current;
@@ -159,10 +160,37 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
     geometry.current.interacting = true;
     scroll.beginDrag();
   };
-  const endDrag = () => {
+  const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const {contentOffset, layoutMeasurement, contentSize} = event.nativeEvent;
+    const g = geometry.current;
+    const sameViewport = lastScrollViewport.current === undefined || Math.abs(lastScrollViewport.current - layoutMeasurement.height) <= 1;
+    lastScrollViewport.current = layoutMeasurement.height;
+    const userMoved = sameViewport && Math.abs(contentOffset.y - g.offset) >= 0.5;
+    if (g.interacting && userMoved) onUserScroll?.();
+    g.offset = contentOffset.y;
+    g.viewport = layoutMeasurement.height;
+    const logical = fromOppositeEdge(contentOffset.y, contentSize.height, layoutMeasurement.height);
+    scroll.onScroll(logical, layoutMeasurement.height, contentSize.height, userMoved);
+    if (scroll.pinned) {
+      anchor.current = undefined;
+      cancelAnchorFrame();
+    }
+
+    if (g.interacting && logical < 80 && hasOlder) onOlder?.();
+    if (navigationTarget.current !== undefined) {
+      if (Math.abs(contentOffset.y - navigationTarget.current) > 1) return;
+      navigationTarget.current = undefined;
+    }
+    if (!scroll.pinned && ((g.interacting && userMoved) || !anchor.current)) captureAnchor();
+  };
+  const endDrag = (event?: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (event) onScroll(event);
     geometry.current.interacting = false;
     scroll.endDrag();
-    if (!scroll.pinned) captureAnchor();
+    if (!scroll.pinned) {
+      if (!anchor.current) captureAnchor();
+      restoreAnchor();
+    }
   };
 
   return <MessageLayoutInteractionContext.Provider value={beforeLayoutChange}>
@@ -180,30 +208,18 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       onScrollBeginDrag={() => { userMomentum.current = true; beginDrag(); }}
       onScrollEndDrag={endDrag}
       onMomentumScrollBegin={() => { if (userMomentum.current && navigationTarget.current === undefined) beginDrag(); }}
-      onMomentumScrollEnd={() => { navigationTarget.current = undefined; if (userMomentum.current) endDrag(); userMomentum.current = false; }}
-      onScroll={event => {
-        const {contentOffset, layoutMeasurement, contentSize} = event.nativeEvent;
-        if (geometry.current.interacting && Math.abs(contentOffset.y - geometry.current.offset) >= 1) onUserScroll?.();
-        geometry.current.offset = contentOffset.y;
-        geometry.current.viewport = layoutMeasurement.height;
-        const logical = fromOppositeEdge(contentOffset.y, contentSize.height, layoutMeasurement.height);
-        scroll.onScroll(logical, layoutMeasurement.height, contentSize.height);
-
-        if (geometry.current.interacting && logical < 80 && hasOlder) onOlder?.();
-        if (navigationTarget.current !== undefined) {
-          if (Math.abs(contentOffset.y - navigationTarget.current) > 1) return;
-          navigationTarget.current = undefined;
-        }
-        if (!scroll.pinned && (geometry.current.interacting || !anchor.current)) captureAnchor();
-      }}
+      onMomentumScrollEnd={event => { navigationTarget.current = undefined; if (userMomentum.current) endDrag(event); userMomentum.current = false; }}
+      onScroll={onScroll}
       onContentSizeChange={(_width, height) => {
         geometry.current.height = height;
         scroll.onContentSize(height);
         restoreAnchor();
       }}
       onLayout={event => {
-        geometry.current.viewport = event.nativeEvent.layout.height;
-        scroll.onLayout(event.nativeEvent.layout.height);
+        const height = event.nativeEvent.layout.height;
+        geometry.current.viewport = height;
+        scroll.onLayout(height);
+        restoreAnchor();
       }}
     >
       {header}

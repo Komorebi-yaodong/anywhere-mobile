@@ -31,7 +31,7 @@ import type {AvatarCache} from '../domain/pairing';
 
 import {imageProgressText} from '../services/nativeImageUpload';
 
-import { useConversationWorkspace } from '../hooks/useConversationWorkspace';
+import {useConversationWorkspace, type ActiveConversationTurn} from '../hooks/useConversationWorkspace';
 import {hasToolArguments} from '../remote/toolCalls';
 import { useAttachmentQueue } from '../hooks/useAttachmentQueue';
 import type {
@@ -76,6 +76,7 @@ import {KeyboardDock} from './KeyboardDock';
 import {ConversationMessageList, MessageLayoutInteractionContext, type ConversationMessageListHandle} from './ConversationMessageList';
 
 import {ConversationLoading} from './ConversationLoading';
+import {useConversationReadingTail, type ConversationTail, type PendingChatChoice} from './useConversationReadingTail';
 
 import {ConversationMenu} from './ConversationMenu';
 
@@ -1272,7 +1273,7 @@ export function WorkspaceShell({
         />
       ) : (
         <ChatPage
-          key={workspace.selectedConversationId}
+          key={JSON.stringify([desktop.id, workspace.selectedConversationId])}
           title={selectedTitle}
           desktopId={desktop.id}
           conversationId={workspace.selectedConversationId}
@@ -1695,7 +1696,7 @@ const ChatPage = React.forwardRef<
     assistantAvatar?: string;
     composerModel: string;
     messages: RemoteMessage[];
-    activeTurn: any;
+    activeTurn: ActiveConversationTurn | null;
     executionBusy?: boolean;
     onRefresh: () => void;
     onModelSettings: () => void;
@@ -1713,14 +1714,14 @@ const ChatPage = React.forwardRef<
     canSubmit: boolean;
     controlOwner: string;
     connected?: boolean;
-    localSends: Array<{id: number; text: string; state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'}>;
+    localSends: ConversationTail['localSends'];
     onRemoveLocal: (id: number) => void;
     attachments: any;
     draft: string;
     onDraft: (value: string) => void;
     onSend: () => void;
     onStop: () => void;
-    queuedSends: Array<{ requestId: string; text: string; position: number }>;
+    queuedSends: ConversationTail['queuedSends'];
     onRemoveQueued: (requestId: string) => Promise<void>;
     recording: boolean;
     audioProcessing?: boolean;
@@ -1728,7 +1729,7 @@ const ChatPage = React.forwardRef<
     onRecordEnd: () => void;
     onRecordCancel: () => void;
     onAttachmentPress: () => void;
-    pendingChoices: Record<string, {conversationId: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}>;
+    pendingChoices: Record<string, PendingChatChoice>;
     onSubmitChoice: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>;
   }
 >(
@@ -1784,7 +1785,6 @@ const ChatPage = React.forwardRef<
     const styles = useThemedStyles(baseStyles);
     const [voiceMode, setVoiceMode] = useState(false);
     const list = useRef<ConversationMessageListHandle>(null);
-    const [pinned, setPinned] = useState(true);
     const [navigatorVisible, setNavigatorVisible] = useState(false);
     const navigatorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const lastScrollAt = useRef(0);
@@ -1810,29 +1810,36 @@ const ChatPage = React.forwardRef<
     // Desktop already chose message boundaries. Never merge them into a live
     // request preview or reinterpret canonical IDs as duplicate UI messages.
     const rows = useMemo(() => messages.filter(shouldRenderMessage), [messages]);
+    const loading = Boolean(connected && (executionBusy || (activeTurn && !activeTurn.terminal)));
+    const preview = activeTurn?.submittedText && !activeTurn.historyLoaded &&
+      (activeTurn.submittedUiMessageId || activeTurn.event === 'conversation.command.pending' || activeTurn.event === 'conversation.command.recovering') &&
+      !messages.some(message => message.uiMessageId === activeTurn.submittedUiMessageId) ? activeTurn.submittedText : '';
+    const detachedChoices = Object.entries(pendingChoices || {})
+      .filter(([toolCallId, pending]) => pending.conversationId === conversationId &&
+        !rows.some(message => message.payload.toolCalls?.some(tool => tool.id === toolCallId)));
+    const reading = useConversationReadingTail(rows, {loading, preview, localSends, queuedSends, detachedChoices},
+      activeTurn?.streamingUiMessageId || (loading ? lastAssistant : ''));
+    const {loading: shownLoading, preview: shownPreview, localSends: shownLocalSends,
+      queuedSends: shownQueuedSends, detachedChoices: shownChoices} = reading.tail;
+    const goToLatest = () => list.current?.bottom(!reading.hasDeferred);
     const actions = useRef({onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice});
     actions.current = {onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice};
     const navigate = (target: 'top' | 'previous' | 'next' | 'bottom') => {
       showNavigator();
       if (target === 'top') list.current?.top();
-      else if (target === 'bottom') list.current?.bottom();
+      else if (target === 'bottom') goToLatest();
       else list.current?.adjacent(target === 'previous' ? -1 : 1);
     };
-      const liveChoices = Object.entries(pendingChoices || {})
-      .filter(([toolCallId, pending]) =>
-        pending.conversationId === conversationId &&
-        !rows.some(message => message.payload.toolCalls?.some(tool => tool.id === toolCallId)),
-      );
     return (
       <ConversationMediaRefreshContext.Provider value={onRefresh}>
       <KeyboardDock>
         <View style={styles.chatViewport}>
         <ConversationMessageList
           ref={list}
-          messages={rows}
+          messages={reading.rows}
           style={styles.chatMessages}
           contentContainerStyle={styles.messageList}
-          onPinnedChange={setPinned}
+          onPinnedChange={reading.onPinnedChange}
           onUserScroll={showNavigator}
 
           onOlder={onOlder}
@@ -1844,9 +1851,9 @@ const ChatPage = React.forwardRef<
               </Pressable>
             ) : null
           }
-          footer={activeTurn || (connected && executionBusy) ? <View>
-            {activeTurn?.submittedText && !activeTurn.historyLoaded && (activeTurn.submittedUiMessageId || activeTurn.event === 'conversation.command.pending' || activeTurn.event === 'conversation.command.recovering') && !messages.some(message => message.uiMessageId === activeTurn.submittedUiMessageId) ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{activeTurn.submittedText}</Text></View> : null}
-            {connected && (executionBusy || (activeTurn && !activeTurn.terminal)) ? <ConversationLoading /> : null}
+          footer={shownPreview || shownLoading ? <View>
+            {shownPreview ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{shownPreview}</Text></View> : null}
+            {shownLoading ? <ConversationLoading /> : null}
           </View> : null}
           renderMessage={item => (
             <MessageCard
@@ -1880,43 +1887,50 @@ const ChatPage = React.forwardRef<
             />
           )}
         />
+        {reading.hasDeferred ? <View pointerEvents="box-none" style={styles.chatLatestDock}>
+          <Pressable accessibilityRole="button" style={styles.chatLatestButton} onPress={goToLatest}>
+            <Text style={styles.chatLatestText}>{reading.hasDeferredReplies ? '有新回复' : '回到最新'}</Text>
+            <AppIcon name="bottom" size={15} color={C.primary} />
+          </Pressable>
+        </View> : null}
         {navigatorVisible ? <View pointerEvents="box-none" accessibilityLabel="消息导航居中区域" style={styles.chatNavigatorDock}>
         <View style={styles.chatNavigator}>
           <Pressable accessibilityLabel="跳到顶部" style={styles.chatNavigatorButton} onPress={() => navigate('top')}><AppIcon name="top" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="上一条消息" style={styles.chatNavigatorButton} onPress={() => navigate('previous')}><AppIcon name="↑" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="下一条消息" style={styles.chatNavigatorButton} onPress={() => navigate('next')}><AppIcon name="↓" size={17} color={C.primary} /></Pressable>
-          <Pressable accessibilityLabel="跳到底部" style={[styles.chatNavigatorButton, pinned && styles.chatNavigatorButtonActive]} onPress={() => navigate('bottom')}><AppIcon name="bottom" size={17} color={C.primary} /></Pressable>
+          <Pressable accessibilityLabel="跳到底部" style={[styles.chatNavigatorButton, reading.pinned && styles.chatNavigatorButtonActive]} onPress={() => navigate('bottom')}><AppIcon name="bottom" size={17} color={C.primary} /></Pressable>
         </View>
         </View> : null}
         </View>
 
-        {liveChoices.map(([toolCallId, pending]) => (
+        {shownChoices.map(([toolCallId, pending]) => (
           <LiveChoiceCard
             key={toolCallId}
             toolCallId={toolCallId}
             pending={pending}
-            writable={writable}
+            writable={writable && Boolean(pendingChoices[toolCallId])}
             onSubmit={onSubmitChoice}
           />
         ))}
-        {localSends.map(item => (
+        {shownLocalSends.map(item => (
           <View key={`local:${item.id}`} style={styles.queueItem}>
             <Text numberOfLines={2} style={styles.queueText}>
               {item.state === 'failed' ? '未发送' : item.state === 'unknown' ? '发送结果未确认' : item.state === 'checking' ? '发送待确认' : item.state === 'sending' ? '正在发送' : connected && controlOwner === 'desktop' ? '待发送 · 接管后发送' : '待发送'} · {item.text}
             </Text>
-            {item.state !== 'sending' && item.state !== 'checking' ? <Pressable accessibilityLabel="移除本机待发" onPress={() => onRemoveLocal(item.id)}><Text style={styles.link}>移除</Text></Pressable> : null}
+            {item.state !== 'sending' && item.state !== 'checking' ? <Pressable accessibilityLabel="移除本机待发" onPress={() => {onRemoveLocal(item.id); reading.dismissVisibleSend(item.id);}}><Text style={styles.link}>移除</Text></Pressable> : null}
           </View>
         ))}
-        {queuedSends.map(item => (
+        {shownQueuedSends.map(item => (
           <View key={item.requestId} style={styles.queueItem}>
             <Text numberOfLines={1} style={styles.queueText}>
               等待发送 {item.position} · {item.text || '附件消息'}
             </Text>
             <Pressable
               disabled={!writable}
-              onPress={() =>
-                writable && onRemoveQueued(item.requestId).catch(() => undefined)
-              }
+              onPress={() => {
+                if (!writable) return;
+                onRemoveQueued(item.requestId).then(() => reading.dismissVisibleSend(item.requestId)).catch(() => undefined);
+              }}
             >
               <Text style={styles.link}>移除</Text>
             </Pressable>
@@ -2366,7 +2380,7 @@ const MessageCard = React.memo(function MessageCardView({
   userAvatar?: string;
   assistantName: string;
   assistantAvatar?: string;
-  pendingChoices: Record<string, {conversationId: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}>;
+  pendingChoices: Record<string, PendingChatChoice>;
   onSubmitChoice: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>;
   reask?: () => void;
   resend?: () => void;
@@ -2919,6 +2933,9 @@ const baseStyles = StyleSheet.create({
 
   toolOnlyWrap: {alignSelf: 'stretch', maxWidth: '100%', gap: 7},
 
+  chatLatestDock: {position: 'absolute', bottom: 12, left: 0, right: 0, alignItems: 'center'},
+  chatLatestButton: {flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, minHeight: 40, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line, backgroundColor: C.surface, elevation: 3},
+  chatLatestText: {color: C.primary, fontSize: 14, fontWeight: '600'},
   chatNavigatorDock: {position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'flex-end', justifyContent: 'center', paddingRight: 12},
   chatNavigator: { gap: 7, zIndex: 3, padding: 6, borderRadius: 17, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line, backgroundColor: C.surface, shadowColor: '#372C26', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: {width: 0, height: 3}, elevation: 3},
   chatNavigatorButton: {width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: C.surfaceMuted},

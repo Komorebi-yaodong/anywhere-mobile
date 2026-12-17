@@ -57,10 +57,12 @@ export function createConversationScrollController({
       if (shrank || (firstLayout && height > 0)) follow(); // Keyboard resize only; hide does not steal position.
     },
     beginDrag() { cancel(); interacting = true; },
-    onScroll(nextOffset: number, nextViewport: number, nextHeight: number) {
+    onScroll(nextOffset: number, nextViewport: number, nextHeight: number, userMoved = true) {
       offset = nextOffset; viewport = nextViewport;
-      if (!interacting) return;
-      setPinned(isPinnedToBottom(offset, nextViewport, nextHeight));
+      if (!interacting || !userMoved) return;
+      // Leave with a comfortable threshold, but release the buffered tail only
+      // at the native newest edge. Otherwise new rows arrive mid-drag at >0.
+      setPinned(isPinnedToBottom(offset, nextViewport, nextHeight, pinned ? 48 : 1));
       if (!pinned) cancel();
     },
     endDrag() { interacting = false; },

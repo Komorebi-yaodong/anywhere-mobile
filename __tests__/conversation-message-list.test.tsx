@@ -3,6 +3,7 @@ import TestRenderer, {act} from 'react-test-renderer';
 import {Pressable, ScrollView, Text} from 'react-native';
 import {ConversationMessageList, MessageLayoutInteractionContext, type ConversationMessageListHandle} from '../src/components/ConversationMessageList';
 import type {RemoteMessage} from '../src/remote/api';
+import {useConversationReadingTail} from '../src/components/useConversationReadingTail';
 
 import {ConversationMarkdown} from '../src/components/ConversationMarkdown';
 import {directoryMessage} from '../test-fixtures/directoryTree';
@@ -273,4 +274,62 @@ test('a reader who scrolled up keeps their anchor when content below it changes'
   await flushFrames();
   expect(mockScrollTo).toHaveBeenLastCalledWith({y: 770, animated: false});
   await act(async () => f.root.unmount());
+});
+
+test('at native offset 500, tail growth/shrink/regrowth needs no anchor correction until intentional latest', async () => {
+  const base = Array.from({length:12}, (_, index) => message(index));
+  const handle = React.createRef<ConversationMessageListHandle>();
+  const renderRow = (row: RemoteMessage) => <Text>{String(row.payload.content)}</Text>;
+  const patch = (row: RemoteMessage, lines: number) => ({...row, payload: {...row.payload, content: 'live\n'.repeat(lines)}});
+  function Buffered({rows, loading}: {rows: RemoteMessage[]; loading: boolean}) {
+    const shown = useConversationReadingTail(rows, {loading, preview:'', localSends:[], queuedSends:[], detachedChoices:[]}, 'ui-11');
+    return <ConversationMessageList ref={handle} messages={shown.rows} onPinnedChange={shown.onPinnedChange} renderMessage={renderRow}
+      footer={shown.tail.loading ? <Text>fixed loading footer</Text> : null} />;
+  }
+  let root!: TestRenderer.ReactTestRenderer;
+  await act(async () => {root = TestRenderer.create(<Buffered rows={base} loading />);});
+  const scroll = () => root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
+  const list = () => root.root.findByType(ConversationMessageList);
+  await act(async () => {
+    base.forEach((row,index) => root.root.findAll(node => node.props.testID === `message-row-${row.uiMessageId}` && node.props.onLayout)[0]
+      .props.onLayout({nativeEvent:{layout:{y:100 * index, height:100}}}));
+    scroll().props.onLayout({nativeEvent:{layout:{height:500}}});
+    scroll().props.onContentSizeChange(390, 1200);
+  });
+  await flushFrames();
+  await act(async () => {
+    scroll().props.onScrollBeginDrag();
+    scroll().props.onScroll({nativeEvent:{contentOffset:{y:500},layoutMeasurement:{height:500},contentSize:{height:1200}}});
+    scroll().props.onScrollEndDrag();
+  });
+  const stable = list().props.messages;
+  const growing = [...base.slice(0,-1), patch(base[11], 28)];
+  const next = [...growing, message(12)];
+  mockScrollTo.mockClear();
+  const updates = [{rows:growing, loading:true}, {rows:growing, loading:false}, {rows:next, loading:true}];
+  for (const update of updates) {
+    await act(async () => root.update(<Buffered {...update} />));
+    await flushFrames();
+    expect(list().props.messages).toBe(stable);
+    expect(Boolean(list().props.footer)).toBe(true);
+    expect(mockScrollTo).not.toHaveBeenCalled();
+  }
+  // Edits and older history are not the buffered stream.
+  const modified = {...next[5], payload:{...next[5].payload, content:'edited history'}};
+  const earlier = message(-1);
+  const reviewed = [earlier, ...next.slice(0,5), modified, ...next.slice(6)];
+  await act(async () => root.update(<Buffered rows={reviewed} loading />));
+  expect(list().props.messages).toHaveLength(13);
+  expect(list().props.messages[0]).toBe(earlier);
+  expect(list().props.messages[6]).toBe(modified);
+  expect(list().props.messages.at(-1)).toBe(base[11]);
+
+  await act(async () => handle.current!.bottom(false));
+  expect(list().props.messages).toBe(reviewed);
+  for (const height of [1470, 1410, 1530]) {
+    await act(async () => scroll().props.onContentSizeChange(390,height));
+    await flushFrames();
+  }
+  expect(mockScrollTo.mock.calls).toEqual([[{y:0,animated:false}]]);
+  await act(async () => root.unmount());
 });

@@ -64,7 +64,11 @@ function fixture(opened: boolean, {busy = false, initiallyMobile = true}: {busy?
   let events: ((id: string, event: any) => void) | undefined;
   const props = {desktop: {id: 'desktop-integration-fixture', name: 'Synthetic', status: '在线'} as DesktopRuntime, request: rpc as RemoteRequest, requestTracked: tracked as RemoteTrackedRequest,
     subscribeEvents: (listener: typeof events) => {events = listener; return () => {events = undefined;};}, onHome: jest.fn()};
-  return {props, rpc, tracked, admitted, completed, complete() {created = true; completed.resolve({terminal: true, event: 'conversation.operation.completed', result: {conversationId: C, title: 'New chat', promptCode: 'Code'}});}, windowsChanged() {events?.(props.desktop.id, {kind: 'event', event: 'conversation.windows.changed', payload: {}});}};
+  return {props, rpc, tracked, admitted, completed,
+    emit(event: string, requestId: string, eventSequence: number, extra: Record<string, unknown> = {}) {
+      events?.(props.desktop.id, {kind: 'event', event, payload: {requestId, conversationId: A, eventSequence, ...extra}});
+    },
+    complete() {created = true; completed.resolve({terminal: true, event: 'conversation.operation.completed', result: {conversationId: C, title: 'New chat', promptCode: 'Code'}});}, windowsChanged() {events?.(props.desktop.id, {kind: 'event', event: 'conversation.windows.changed', payload: {}});}};
 }
 beforeEach(() => {jest.spyOn(AppState, 'addEventListener').mockImplementation(() => ({remove: jest.fn()}));});
 afterEach(() => jest.restoreAllMocks());
@@ -282,5 +286,91 @@ it('lets a busy Desktop session be taken over and handed back from the list with
     expect(f.rpc.mock.calls.filter(call => ['conversation.takeover','conversation.handoff'].includes(call[1])).map(call => call[1]))
       .toEqual(['conversation.takeover','conversation.handoff']);
     expect([...f.rpc.mock.calls, ...f.tracked.mock.calls].some(call => ['conversation.cancel','conversation.send','conversation.close'].includes(call[1]))).toBe(false);
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
+it.each(['标记', '底部按钮', '手势', '切换会话'] as const)('protects an older reading position while a stream grows, stops and a queued request starts (%s)', async returnPath => {
+  const f = fixture(true);
+  const base = f.rpc.getMockImplementation()!;
+  const row = (order: number, role: string, content: string) => ({
+    messageId: `stored-${order}`, uiMessageId: `row-${order}`, order, role,
+    payload: {content, toolCalls: [], timestamp: '', completedTimestamp: ''},
+  });
+  const original = Array.from({length: 11}, (_, index) => row(index + 1, 'user', `history-${index + 1}`));
+  let aRows = [...original, row(12, 'assistant', 'partial A')];
+  f.rpc.mockImplementation((id, method, params) => method === 'conversation.messages.list'
+    ? Promise.resolve({conversation: {conversationId: params?.conversationId},
+        messages: params?.conversationId === A ? aRows : [row(1, 'assistant', 'other conversation')],
+        page: {hasMore:false, nextBeforeUiOrder:null, pageSize:50}})
+    : base(id, method, params));
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...f.props} />);});
+    await act(async () => selectFixtureChat(root));
+    const list = () => root.root.findByType(ConversationMessageList);
+    const scroll = () => root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
+    const input = () => composer(root)!;
+    const text = (value: string) => root.root.findAllByType(Text).some(node => node.props.children === value);
+    const motion = (y: number, height = 500) => ({nativeEvent: {contentOffset: {y}, contentSize: {height: 1200}, layoutMeasurement: {height}}});
+    await act(async () => input().props.onChangeText('begin first turn'));
+    await act(async () => action(root, '发送').props.onPress());
+    await act(async () => f.emit('assistant.delta', 'fixture-send-1', 1, {uiMessageId: 'row-12', textDelta: ' live', textOffset: 9}));
+    const fullReply = () => list().props.messages.find((message: {uiMessageId: string}) => message.uiMessageId === 'row-12')?.payload.content;
+    expect(fullReply()).toBe('partial A live'); // Still live at the newest edge.
+    await act(async () => {
+      scroll().props.onLayout({nativeEvent:{layout:{height:500}}});
+      scroll().props.onContentSizeChange(390, 1200);
+      scroll().props.onScrollBeginDrag();
+      scroll().props.onScroll(motion(500));
+      scroll().props.onScrollEndDrag();
+    });
+    const frozenRows = list().props.messages;
+    const oldLoader = Boolean(list().props.footer);
+    await act(async () => f.emit('assistant.delta', 'fixture-send-1', 2, {uiMessageId: 'row-12', textDelta: ' grows', textOffset: 14}));
+    expect(fullReply()).toBe('partial A live');
+    expect(list().props.messages).toBe(frozenRows);
+    expect(text('有新回复')).toBe(true);
+    expect(scroll().findAllByType(Text).some(node => node.props.children === '有新回复')).toBe(false);
+    await act(async () => input().props.onChangeText('continue while reading'));
+    await act(async () => action(root, '排队').props.onPress());
+    expect(f.tracked.mock.calls.filter(call => call[1] === 'conversation.send')).toHaveLength(2);
+    expect(JSON.stringify(root.toJSON())).not.toContain('等待发送 1');
+    expect(action(root, '停止')).toBeTruthy(); // The actual operation was never paused.
+    await act(async () => f.emit('assistant.completed', 'fixture-send-1', 3));
+    expect(Boolean(list().props.footer)).toBe(oldLoader); // Footer removal cannot shrink the transcript.
+    aRows = [...original, row(12, 'assistant', 'A finished'), row(13, 'user', 'continue while reading'), row(14, 'assistant', 'fresh reply B')];
+    await act(async () => f.emit('assistant.started', 'fixture-send-2', 1, {userUiMessageId: 'row-13'}));
+    expect(list().props.messages).toBe(frozenRows);
+    expect(fullReply()).toBe('partial A live');
+
+    // Unexpected native layout/scroll reports from IME resize are not user return intent.
+    await act(async () => {
+      scroll().props.onLayout({nativeEvent:{layout:{height:320}}});
+      scroll().props.onScroll(motion(0, 320));
+    });
+    expect(list().props.messages).toBe(frozenRows);
+    expect(text('有新回复')).toBe(true);
+
+    if (returnPath === '切换会话') {
+      await act(async () => root.root.findAll(node => typeof node.props.onConversationMenu === 'function')[0].props.onSelectConversation(B));
+      expect(list().props.messages.map((message: any) => message.payload.content)).toEqual(['other conversation']);
+      await act(async () => f.emit('assistant.delta', 'fixture-send-2', 2, {uiMessageId: 'row-14', textDelta: ' late old room'}));
+      expect(list().props.messages.map((message: any) => message.payload.content)).toEqual(['other conversation']);
+    } else {
+      if (returnPath === '标记') await act(async () => button(root, '有新回复').props.onPress());
+      if (returnPath === '底部按钮') await act(async () => action(root, '跳到底部').props.onPress());
+      if (returnPath === '手势') {
+        await act(async () => {
+          scroll().props.onScrollBeginDrag();
+          scroll().props.onScroll(motion(37, 320));
+        });
+        expect(list().props.messages).toBe(frozenRows); // The 48pt exit threshold isn't a return.
+        await act(async () => scroll().props.onScrollEndDrag(motion(0, 320)));
+      }
+      expect(list().props.messages.at(-1)?.payload.content).toBe('fresh reply B');
+      await act(async () => f.emit('assistant.delta', 'fixture-send-2', 2, {uiMessageId: 'row-14', textDelta: ' now live', textOffset: 13}));
+      expect(list().props.messages.at(-1)?.payload.content).toBe('fresh reply B now live');
+    }
+    expect(text('有新回复')).toBe(false);
   } finally {if (root) await act(async () => root.unmount());}
 });
