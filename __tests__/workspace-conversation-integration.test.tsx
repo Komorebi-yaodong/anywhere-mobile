@@ -179,7 +179,7 @@ it('shows navigator only on manual scrolling and confirms title-bar handoff befo
     const control = byLabel('手机控制中，交还 Desktop').find(node => typeof node.props.onPress === 'function')!;
     await act(async () => control.props.onPress());
     expect(alert.mock.lastCall?.[0]).toBe('交还给桌面端？');
-    expect(vibrate).not.toHaveBeenCalled();
+    expect(vibrate).toHaveBeenCalledTimes(1);
     expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.handoff')).toBe(false);
     await act(async () => alert.mock.lastCall?.[2]?.find(item => item.text === '确定')?.onPress?.());
     expect(vibrate).toHaveBeenCalledTimes(1);
@@ -187,7 +187,7 @@ it('shows navigator only on manual scrolling and confirms title-bar handoff befo
     const take = byLabel('Desktop 控制中，接管会话').find(node => typeof node.props.onPress === 'function')!;
     await act(async () => take.props.onPress());
     expect(alert.mock.lastCall?.[0]).toBe('接管会话？');
-    expect(vibrate).toHaveBeenCalledTimes(1);
+    expect(vibrate).toHaveBeenCalledTimes(2);
   } finally {if (root) await act(async () => root.unmount()); jest.useRealTimers();}
 });
 

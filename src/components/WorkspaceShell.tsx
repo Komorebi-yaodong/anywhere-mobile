@@ -73,7 +73,7 @@ import {UsageStatistics} from './UsageStatistics';
 import {KeyboardDock} from './KeyboardDock';
 
 
-import {ConversationMessageList, MessageLayoutInteractionContext, type ConversationMessageListHandle} from './ConversationMessageList';
+import {ConversationMessageList, MessageLayoutInteractionContext, MessageNestedScrollContext, type ConversationMessageListHandle} from './ConversationMessageList';
 
 import {ConversationLoading} from './ConversationLoading';
 import {useConversationReadingTail, type ConversationTail, type PendingChatChoice} from './useConversationReadingTail';
@@ -84,6 +84,7 @@ import {sortByName} from './nameSort';
 
 import {mcpTransportSearchTerms} from './mcpPresentation';
 
+import {formatToolArguments, formatToolResult, toolStatusLabel} from './toolPresentation';
 import {ContextUsageBar} from './ContextUsageBar';
 import {useContextUsageRefresh} from '../hooks/useContextUsageRefresh';
 
@@ -1004,6 +1005,7 @@ export function WorkspaceShell({
       setNotice('请先完成或取消录音、附件上传，再交还 Desktop。');
       return;
     }
+    Vibration.vibrate(30);
     Alert.alert(handoff ? '交还给桌面端？' : '接管会话？', handoff ? '交还后可继续在手机上查看。' : '接管后可在这台手机上发送，桌面端仍可查看。', [
       {text: '取消', style: 'cancel'},
       {text: '确定', onPress: () => {
@@ -1011,7 +1013,6 @@ export function WorkspaceShell({
         if (!current.connected || current.id !== selected.id || current.owner !== selected.owner ||
           (handoff && current.busy) || controlChanging.current) return;
         controlChanging.current = true;
-        Vibration.vibrate(30);
         (handoff ? handoffSelectedConversation() : takeoverSelectedConversation()).finally(() => {controlChanging.current = false;});
       }},
     ]);
@@ -1050,6 +1051,7 @@ export function WorkspaceShell({
 
   const takeoverOpenedSession = async (item: OpenedConversationSession) => {
     if (!connected) return;
+    Vibration.vibrate(30);
     try {
       const confirmed = await workspace.takeoverConversation(item.conversationId);
       if (!confirmed) return;
@@ -1060,6 +1062,7 @@ export function WorkspaceShell({
   };
   const handoffOpenedSession = async (item: OpenedConversationSession) => {
     if (!connected) return;
+    Vibration.vibrate(30);
     try {
       if (await workspace.handoffConversation(item.conversationId)) setNotice(`已将“${item.title || '未命名会话'}”交还 Desktop。`);
     } catch (error) {
@@ -2447,17 +2450,30 @@ function ToolCallCard({tool, pending, writable = true, onSubmit}: {tool: RemoteM
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
+  const nestedScroll = React.useContext(MessageNestedScrollContext);
+  const nestedActive = React.useRef(false);
+  const beginNestedScroll = () => {
+    if (nestedActive.current) return;
+    nestedActive.current = true;
+    nestedScroll.begin();
+  };
+  const endNestedScroll = () => {
+    if (!nestedActive.current) return;
+    nestedActive.current = false;
+    nestedScroll.end();
+  };
+  useEffect(() => () => {
+    if (nestedActive.current) {
+      nestedActive.current = false;
+      nestedScroll.end();
+    }
+  }, [nestedScroll]);
   return <View style={styles.toolCard}>
-    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} style={styles.toolHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><View style={styles.toolHeaderCopy}><AppIcon name="mcp" size={16} color={C.primary} /><Text numberOfLines={1} style={styles.toolName}>调用 {tool.name || '工具'}</Text></View><Text style={styles.toolState}>{tool.status === 'choosing' || pending ? '等待选择' : tool.status || (tool.result !== undefined ? '已完成' : '处理中')}</Text></Pressable>
+    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} style={styles.toolHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><View style={styles.toolHeaderCopy}><AppIcon name="mcp" size={16} color={C.primary} /><Text numberOfLines={1} style={styles.toolName}>调用 {tool.name || '工具'}</Text></View><Text style={styles.toolState}>{toolStatusLabel(tool.status, tool.result !== undefined, Boolean(pending))}</Text></Pressable>
     {open ? <View style={styles.toolBody}>
-      {pending ? <LiveChoiceCard toolCallId={tool.id} pending={pending} writable={writable} onSubmit={onSubmit} /> : <ScrollView accessibilityLabel={`工具 ${tool.name || '工具'} 输入输出`} nestedScrollEnabled showsVerticalScrollIndicator style={styles.toolDetailScroll} contentContainerStyle={styles.toolDetailContent} keyboardShouldPersistTaps="handled"><Text style={styles.toolLabel}>输入参数</Text><Text selectable style={styles.toolCode}>{hasToolArguments(tool.arguments) ? formatObject(tool.arguments) : '当前消息未提供输入参数'}</Text>{tool.result !== undefined ? <><Text style={styles.toolLabel}>输出结果</Text><Text selectable style={styles.toolCode}>{formatObject(tool.result)}</Text></> : <Text style={styles.toolPending}>执行中…</Text>}</ScrollView>}
+      {pending ? <LiveChoiceCard toolCallId={tool.id} pending={pending} writable={writable} onSubmit={onSubmit} /> : <ScrollView accessibilityLabel={`工具 ${tool.name || '工具'} 输入输出`} nestedScrollEnabled showsVerticalScrollIndicator style={styles.toolDetailScroll} contentContainerStyle={styles.toolDetailContent} keyboardShouldPersistTaps="handled" onTouchStart={beginNestedScroll} onTouchEnd={endNestedScroll} onTouchCancel={endNestedScroll} onScrollBeginDrag={beginNestedScroll} onScrollEndDrag={endNestedScroll} onMomentumScrollBegin={beginNestedScroll} onMomentumScrollEnd={endNestedScroll}><Text style={styles.toolLabel}>输入参数</Text><Text selectable style={styles.toolCode}>{hasToolArguments(tool.arguments) ? formatToolArguments(tool.arguments) : '当前消息未提供输入参数'}</Text>{tool.result !== undefined ? <><Text style={styles.toolLabel}>输出结果</Text><Text selectable style={styles.toolCode}>{formatToolResult(tool.result)}</Text></> : <Text style={styles.toolPending}>执行中…</Text>}</ScrollView>}
     </View> : null}
   </View>;
-}
-
-function formatObject(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try { return JSON.stringify(value ?? {}, null, 2); } catch { return '[无法显示]'; }
 }
 
 function Avatar({ source, label }: { source?: string; label: string }) {

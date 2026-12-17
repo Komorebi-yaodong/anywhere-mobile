@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import {Alert, Image, ScrollView, Text, TextInput, StyleSheet, View} from 'react-native';
+import {Alert, Image, ScrollView, Text, TextInput, StyleSheet, Vibration, View} from 'react-native';
 import {
   filterSessionMcpServers,
   filterSessionSkills,
@@ -793,6 +793,12 @@ test('expanding a real earlier tool leaves every later loaded message mounted an
   expect(StyleSheet.flatten(inner.props.style)).toMatchObject({height: 184, flexGrow: 0});
   expect(inner.findAllByType(Text).some(node => typeof node.props.children === 'string' && node.props.children.includes('safe output'))).toBe(true);
   expect(inner.props.onContentSizeChange).toBeUndefined(); // Inner tool scroll cannot resize/control the transcript.
+  const outer = () => root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '聊天消息列表')!;
+  expect(outer().props.scrollEnabled).toBe(true);
+  await act(async () => inner.props.onTouchStart());
+  expect(outer().props.scrollEnabled).toBe(false);
+  await act(async () => inner.props.onTouchEnd());
+  expect(outer().props.scrollEnabled).toBe(true);
   await act(async () => toggle().props.onPress());
   expect(tail()).toBe(mountedTail);
   expect(root.root.findAllByType(ScrollView).some(node => node.props.accessibilityLabel === '工具 earlier_tool 输入输出')).toBe(false);
@@ -838,6 +844,46 @@ test('keeps trigger-ratio edit drafts and validates only when saving, and labels
   await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '语音配置')[0].props.onPress());
   expect(root.root.findAllByType(Text).some(node => node.props.children === '关闭')).toBe(true);
   await act(async () => root.unmount());
+});
+
+test('renders tool arguments and MCP text blocks as friendly fields instead of raw JSON', async () => {
+  openConfigSession();
+  mockWorkspaceMessages = [{
+    messageId: 'friendly-tool-message', uiMessageId: 'friendly-tool-message', role: 'assistant', order: 1,
+    payload: {content: '', reasoningContent: '', timestamp: '', completedTimestamp: '', toolCalls: [{
+      id: 'friendly-tool', name: 'read_file', status: 'finished',
+      arguments: {file_path: 'E:/demo.txt', limit: 3, nested: {ok: true}},
+      result: [{type: 'text', text: '文件内容\n第二行'}],
+    }]},
+  }];
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
+    await enterFixtureChat(root);
+    await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 read_file 详情' && node.props.onPress)[0].props.onPress());
+    const detail = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 read_file 输入输出')!;
+    const text = detail.findAllByType(Text).map(node => String(node.props.children || '')).join('\n');
+    expect(text).toContain('文件：E:/demo.txt');
+    expect(text).toContain('limit：3');
+    expect(text).toContain('成功：是');
+    expect(text).toContain('文件内容\n第二行');
+    expect(text).not.toContain('{"file_path"');
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
+test('vibrates when opened-session handoff and takeover buttons are pressed', async () => {
+  const vibrate = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => undefined);
+  openConfigSession();
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
+    await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '交还 Desktop' && typeof node.props.onPress === 'function')[0].props.onPress());
+    expect(vibrate).toHaveBeenCalledTimes(1);
+    mockOpenedSessions = [{conversationId: 'conversation-shell-fixture', title: 'Config Fixture', busy: false, controlledByThisDevice: false, mobileControlled: false}];
+    await act(async () => root.update(<WorkspaceShell {...workspaceProps()} />));
+    await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '接管' && typeof node.props.onPress === 'function')[0].props.onPress());
+    expect(vibrate).toHaveBeenCalledTimes(2);
+  } finally {vibrate.mockRestore(); if (root) await act(async () => root.unmount());}
 });
 
 test('shows a fixed-height scrollable safe tool detail panel', async () => {

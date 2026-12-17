@@ -1,10 +1,16 @@
-import React, {useCallback, useEffect, useImperativeHandle, useMemo, useRef} from 'react';
+import React, {useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
 import {Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle} from 'react-native';
 import type {RemoteMessage} from '../remote/api';
 import {createConversationScrollController} from './conversationScroll';
 
 /** Expand/collapse is a reading action, not incoming content to follow. */
 export const MessageLayoutInteractionContext = React.createContext<() => void>(() => undefined);
+
+/** Inner detail scrollers freeze the transcript while they own a touch. */
+export const MessageNestedScrollContext = React.createContext<{begin: () => void; end: () => void}>({
+  begin: () => undefined,
+  end: () => undefined,
+});
 
 export type ConversationMessageListHandle = {
   top: () => void;
@@ -58,6 +64,11 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
   const navigationTarget = useRef<number | undefined>(undefined);
   const pinnedCallback = useRef(onPinnedChange);
   pinnedCallback.current = onPinnedChange;
+  const [nestedScrolls, setNestedScrolls] = useState(0);
+  const nestedScroll = useMemo(() => ({
+    begin: () => setNestedScrolls(count => count + 1),
+    end: () => setNestedScrolls(count => Math.max(0, count - 1)),
+  }), []);
   const scroll = useMemo(() => createConversationScrollController({
     scheduler: {request: requestAnimationFrame, cancel: cancelAnimationFrame},
     scrollToEnd: animated => {
@@ -193,11 +204,13 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
     }
   };
 
-  return <MessageLayoutInteractionContext.Provider value={beforeLayoutChange}>
+  return <MessageNestedScrollContext.Provider value={nestedScroll}>
+    <MessageLayoutInteractionContext.Provider value={beforeLayoutChange}>
     <ScrollView
       ref={host}
       {...nativeInvertedProps}
       accessibilityLabel="聊天消息列表"
+      scrollEnabled={nestedScrolls === 0}
       style={[style, sheet.invert]}
       contentContainerStyle={[sheet.fill, contentContainerStyle, sheet.invert]}
       keyboardShouldPersistTaps="handled"
@@ -235,5 +248,6 @@ export const ConversationMessageList = React.forwardRef<ConversationMessageListH
       >{renderMessage(message)}</View>)}
       {footer}
     </ScrollView>
-  </MessageLayoutInteractionContext.Provider>;
+    </MessageLayoutInteractionContext.Provider>
+  </MessageNestedScrollContext.Provider>;
 });
