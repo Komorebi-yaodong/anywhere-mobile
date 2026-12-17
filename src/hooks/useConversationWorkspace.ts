@@ -655,11 +655,11 @@ export function useConversationWorkspace({
         business.invalidate(conversationId);
         resetSelectedRuntime();
         // Fresh runtime or a legacy authoritative list still gates editing/sending.
-        void loadMessages(conversationId).catch(() => undefined);
+        loadMessages(conversationId).catch(() => undefined);
       }
       // Slow or failed refreshes must not hold up Desktop's confirmed result.
-      void refreshOpenedSessions().catch(() => undefined);
-      void refreshCatalog().catch(() => undefined);
+      refreshOpenedSessions().catch(() => undefined);
+      refreshCatalog().catch(() => undefined);
       return sameView() && !missingConversationIds.current.has(conversationId) ? true : undefined;
     } catch (cause) {
       if (sameView()) throw cause;

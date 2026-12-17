@@ -424,7 +424,7 @@ describe('conversation workspace state boundaries', () => {
     blockReads = true;
     const results: unknown[] = [];
     await act(async () => {
-      void f.state.takeoverConversation(A).then(result => results.push(result));
+      f.state.takeoverConversation(A).then(result => results.push(result));
       expect(await f.state.takeoverConversation(A)).toBeUndefined();
     });
     expect(results).toHaveLength(0);
@@ -463,7 +463,7 @@ describe('conversation workspace state boundaries', () => {
     await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
     const results: unknown[] = [];
     await act(async () => {f.state.selectConversation(A);});
-    await act(async () => {void f.state.takeoverConversation(A).then(result => results.push(result));});
+    await act(async () => {f.state.takeoverConversation(A).then(result => results.push(result));});
     await act(async () => {f.state.selectConversation(B);});
     await act(async () => {ack.resolve({ok: true, conversationId: A, mobileControlled: true});});
     expect(results).toEqual([undefined]);
