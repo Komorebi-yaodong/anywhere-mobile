@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState} from 'react';
 import {Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle} from 'react-native';
+import type {RemoteMessage} from '../remote/api';
 import {createConversationScrollController} from './conversationScroll';
 
 /** Expand/collapse is a reading action, not incoming content to follow. */
@@ -39,9 +40,9 @@ function fromOppositeEdge(offset: number, height: number, viewport: number) {
  * invalidate a virtual window or leave estimated spacers hiding the tail.
  * Remote history remains paginated; this component never fetches data.
  */
-type MessageListProps<Row extends {uiMessageId: string}> = {
-  messages: Row[];
-  renderMessage: (message: Row) => React.ReactNode;
+export const ConversationMessageList = React.forwardRef<ConversationMessageListHandle, {
+  messages: RemoteMessage[];
+  renderMessage: (message: RemoteMessage) => React.ReactNode;
   header?: React.ReactNode;
   footer?: React.ReactNode;
   style?: StyleProp<ViewStyle>;
@@ -50,8 +51,7 @@ type MessageListProps<Row extends {uiMessageId: string}> = {
   onOlder?: () => void;
   onUserScroll?: () => void;
   hasOlder?: boolean;
-};
-function ConversationMessageListView<Row extends {uiMessageId: string}>({messages, renderMessage, header, footer, style, contentContainerStyle, onPinnedChange, onOlder, onUserScroll, hasOlder}: MessageListProps<Row>, ref: React.ForwardedRef<ConversationMessageListHandle>) {
+}>(function ConversationMessageListView({messages, renderMessage, header, footer, style, contentContainerStyle, onPinnedChange, onOlder, onUserScroll, hasOlder}, ref) {
   const host = useRef<ScrollView>(null);
   const rows = useRef(messages);
   rows.current = messages;
@@ -252,8 +252,4 @@ function ConversationMessageListView<Row extends {uiMessageId: string}>({message
     </ScrollView>
     </MessageLayoutInteractionContext.Provider>
   </MessageNestedScrollContext.Provider>;
-}
-
-export const ConversationMessageList = React.forwardRef(ConversationMessageListView) as <Row extends {uiMessageId: string}>(
-  props: MessageListProps<Row> & React.RefAttributes<ConversationMessageListHandle>,
-) => React.ReactNode;
+});

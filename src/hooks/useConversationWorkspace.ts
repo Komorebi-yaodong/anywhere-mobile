@@ -153,8 +153,7 @@ export function useConversationWorkspace({
 
   const [openedSessionsDesktop, setOpenedSessionsDesktop] = useState('');
   const [controlledConversationIds, setControlledConversationIds] = useState<string[]>([]);
-  const resolvedChoiceEvents = useRef(new Map<string, number>());
-  const [pendingChoices, setPendingChoices] = useState<Record<string, {conversationId: string; requestId?: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}>>({});
+  const [pendingChoices, setPendingChoices] = useState<Record<string, {conversationId: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}>>({});
   const [messagePage, setMessagePage] = useState<
     ConversationMessagesResult['page']
   >({
@@ -231,7 +230,7 @@ export function useConversationWorkspace({
     [],
   );
   const activeTurnRef = useRef<ActiveConversationTurn | null>(null);
-  const streamedRows = useRef(new Map<string, {sequence: number; text: string; reasoning: string; status: string; startTime?: number; toolCalls?: RemoteMessage['payload']['toolCalls']}>());
+  const streamedRows = useRef(new Map<string, {sequence: number; text: string; reasoning: string; status: string; toolCalls?: RemoteMessage['payload']['toolCalls']}>());
   const streamRevision = useRef(0);
   const lastStreamAt = useRef(0);
   const streamTerminalPending = useRef(false);
@@ -245,9 +244,8 @@ export function useConversationWorkspace({
     // A snapshot may already be ahead of the event queue; never roll it back.
     const text = plain !== null && stream.text.startsWith(plain) ? stream.text : null;
     const nextReasoning = stream.reasoning.startsWith(reasoning) ? stream.reasoning : reasoning;
-    if ((text === null || text === plain) && nextReasoning === reasoning && !stream.toolCalls && (!stream.startTime || row.payload.startTime)) return row;
+    if ((text === null || text === plain) && nextReasoning === reasoning && !stream.toolCalls) return row;
     return {...row, payload: {...row.payload, ...(text !== null ? {content: text} : {}), reasoningContent: nextReasoning,
-      ...(row.payload.startTime || stream.startTime ? {startTime: row.payload.startTime || stream.startTime} : {}),
       status: ['end', 'error', 'cancelled'].includes(row.payload.status) ? row.payload.status : stream.status || row.payload.status, toolCalls: stream.toolCalls ? mergeLiveToolCalls(row.payload.toolCalls, stream.toolCalls) : row.payload.toolCalls}};
   }), []);
 
@@ -451,13 +449,9 @@ export function useConversationWorkspace({
         }
 
 
-        if (view) setPendingChoices(Object.fromEntries(view.runtime.pendingChoices
-          .filter(choice => !(operationId && activeTurnRef.current?.requestId === operationId && activeTurnRef.current.terminal) &&
-            !resolvedChoiceEvents.current.has(JSON.stringify([conversationId, operationId || '', choice.toolCallId])))
-          .map(choice => [choice.toolCallId, {
-            conversationId, requestId: operationId || undefined,
-            questions: choice.questions as Array<{question: string; header: string; options: Array<{label: string; description: string}>}>,
-          }])));
+        if (view) setPendingChoices(Object.fromEntries(view.runtime.pendingChoices.map(choice => [choice.toolCallId, {
+          conversationId, questions: choice.questions as Array<{question: string; header: string; options: Array<{label: string; description: string}>}>,
+        }])));
         // A confirmed deletion stays hidden for this selected transcript so a
         // stale in-flight list response cannot visibly resurrect its card.
         const incoming = result.messages.filter(message => !deletedUiMessageIdsRef.current.has(message.uiMessageId));
@@ -1014,44 +1008,17 @@ export function useConversationWorkspace({
       if (event.event === 'conversation.tasks.updated' && conversationId === scopeRef.current.selectedConversationId && Array.isArray(payload.tasks)) {
         setTasks(payload.tasks as ConversationTask[]);
       }
-      if (conversationId && conversationId === scopeRef.current.selectedConversationId &&
-        typeof payload.toolCallId === 'string' && ['conversation.choice.resolved', 'conversation.choice.required'].includes(event.event)) {
-        const toolCallId = payload.toolCallId;
-        const choiceKey = JSON.stringify([conversationId, requestId, toolCallId]);
-        if (event.event === 'conversation.choice.resolved') {
-          resolvedChoiceEvents.current.set(choiceKey, sequence || Infinity);
-          if (resolvedChoiceEvents.current.size > 200) {
-            const oldest = resolvedChoiceEvents.current.keys().next().value;
-            if (oldest) resolvedChoiceEvents.current.delete(oldest);
-          }
-          setPendingChoices(current => {
-            const pending = current[toolCallId];
-            if (!pending || pending.conversationId !== conversationId || (pending.requestId && requestId && pending.requestId !== requestId)) return current;
-            const next = {...current};
-            delete next[toolCallId];
-            return next;
-          });
-        } else if (Array.isArray(payload.questions)) {
-          const turn = activeTurnRef.current;
-          const localActive = turn?.conversationId === conversationId && turn.requestId;
-          const resolvedAt = resolvedChoiceEvents.current.get(choiceKey);
-          if ((!localActive || (turn?.terminal ? requestId !== localActive : requestId === localActive)) &&
-            (resolvedAt === undefined || sequence > resolvedAt)) {
-            setPendingChoices(current => ({
-              ...current,
-              [toolCallId]: {
-                conversationId, requestId: requestId || undefined,
-                questions: payload.questions as Array<{question: string; header: string; options: Array<{label: string; description: string}>}>,
-              },
-            }));
-          }
-        }
+      if (event.event === 'conversation.choice.resolved' && typeof payload.toolCallId === 'string') {
+        setPendingChoices(current => {const next = {...current}; delete next[payload.toolCallId as string]; return next;});
       }
-      if (isTerminalEvent(event.event) && requestId && conversationId === scopeRef.current.selectedConversationId) {
-        setPendingChoices(current => {
-          const kept = Object.entries(current).filter(([, pending]) => pending.conversationId !== conversationId || pending.requestId !== requestId);
-          return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
-        });
+      if (event.event === 'conversation.choice.required' && conversationId && typeof payload.toolCallId === 'string' && Array.isArray(payload.questions)) {
+        setPendingChoices(current => ({
+          ...current,
+          [payload.toolCallId as string]: {
+            conversationId,
+            questions: payload.questions as Array<{question: string; header: string; options: Array<{label: string; description: string}>}>,
+          },
+        }));
       }
 
       const queued = queuedSendsRef.current.find(
@@ -1156,8 +1123,6 @@ export function useConversationWorkspace({
             return;
           }
           const row = {sequence, text: nextText, reasoning: nextReasoning, status: stringValue(payload.status),
-            startTime: typeof payload.startTime === 'number' && Number.isFinite(payload.startTime) && payload.startTime > 0
-              ? payload.startTime : existing?.startTime,
             toolCalls: Array.isArray(payload.toolCalls) ? mergeLiveToolCalls(existing?.toolCalls, payload.toolCalls as RemoteMessage['payload']['toolCalls']) : existing?.toolCalls};
           streamedRows.current.set(uiId, row); streamRevision.current++;
           if (messagesRef.current.some(message => message.uiMessageId === uiId)) {
@@ -1326,13 +1291,6 @@ export function useConversationWorkspace({
       const shouldQueue = Boolean(
         !reaskUiMessageId && ((activeTurnRef.current && !activeTurnRef.current.terminal) || (authoritativeRuntime?.conversationId === selectedConversationId && authoritativeRuntime.execution.state !== 'idle')),
       );
-      const turn = activeTurnRef.current;
-      const verified = verifiedRuntime.current;
-      const interruptRequestId = shouldQueue && turn && turn.conversationId === selectedConversationId &&
-        !turn.terminal && verified?.runtime === authoritativeRuntime && verified?.connectionGeneration === connectionGeneration &&
-        authoritativeRuntime?.conversationId === selectedConversationId &&
-        'supportsSendInterrupt' in authoritativeRuntime && authoritativeRuntime.supportsSendInterrupt === true
-        ? turn.requestId : undefined;
       // Invalidate history reads started for the previous turn before replacing it.
       messageEpoch.current += 1;
       setMessagesLoading(false);
@@ -1346,7 +1304,7 @@ export function useConversationWorkspace({
             },
             30_000,
           )
-        : api.send(selectedConversationId, body, uploadIds, interruptRequestId);
+        : api.send(selectedConversationId, body, uploadIds);
 
       awaitingSendReceipts.current.add(tracked.requestId);
       if (shouldQueue)
@@ -1468,8 +1426,8 @@ export function useConversationWorkspace({
     [
       api,
       assertControl,
-      authoritativeRuntime,
-      connectionGeneration,
+      authoritativeRuntime?.conversationId,
+      authoritativeRuntime?.execution.state,
       commitQueue,
       commitTurn,
       desktopId,
@@ -1621,16 +1579,7 @@ export function useConversationWorkspace({
       toolCallId,
       responses,
     }, 60_000);
-    const resolvedKey = JSON.stringify([pending.conversationId, pending.requestId || '', toolCallId]);
-    resolvedChoiceEvents.current.set(resolvedKey, Infinity);
-    if (resolvedChoiceEvents.current.size > 200) {
-      const oldest = resolvedChoiceEvents.current.keys().next().value;
-      if (oldest) resolvedChoiceEvents.current.delete(oldest);
-    }
     setPendingChoices(current => {
-      const active = current[toolCallId];
-      if (!active || active.conversationId !== pending.conversationId ||
-        (active.requestId && pending.requestId && active.requestId !== pending.requestId)) return current;
       const next = {...current};
       delete next[toolCallId];
       return next;

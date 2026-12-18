@@ -3,13 +3,11 @@ import type {RemoteMessage} from '../remote/api';
 
 export type PendingChatChoice = {
   conversationId: string;
-  requestId?: string;
   questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>;
 };
 
 export type ConversationTail = {
   loading: boolean;
-  streamingId?: string;
   preview: string;
   localSends: Array<{id: number; text: string; state: 'waiting' | 'sending' | 'checking' | 'failed' | 'unknown'}>;
   queuedSends: Array<{requestId: string; text: string; position: number}>;
