@@ -49,6 +49,8 @@ let mockWorkspaceMessages: Array<Record<string, any>> = [];
 let mockConversationModel = '';
 let mockConversationAssistant = {code: '', name: '', avatarUrl: ''};
 let mockActiveTurn: any = null;
+let mockPendingChoices: Record<string, unknown> = {};
+const mockSubmitChoice = jest.fn(async () => undefined);
 let mockControlOwner: string | undefined;
 let mockCanWrite: boolean | undefined;
 let mockOnCapture: ((capture: unknown) => Promise<unknown>) | undefined;
@@ -92,7 +94,7 @@ jest.mock('../src/hooks/useConversationWorkspace', () => ({
     conversationModel: mockConversationModel,
     conversationAssistant: mockConversationAssistant,
     tasks: [],
-    pendingChoices: {},
+    pendingChoices: mockPendingChoices,
     openedSessions: mockOpenedSessions,
 
     openedSessionsReady: mockOpenedSessionsReady,
@@ -104,7 +106,7 @@ jest.mock('../src/hooks/useConversationWorkspace', () => ({
     closeConversation: mockCloseConversation,
     refreshOpenedSessions: mockRefreshOpenedSessions,
     loadOlderMessages: jest.fn(),
-    submitChoice: jest.fn(),
+    submitChoice: mockSubmitChoice,
     releaseSelectedConversation: jest.fn(),
   }),
 }));
@@ -149,6 +151,8 @@ beforeEach(() => {
   mockConversationModel = '';
   mockConversationAssistant = {code: '', name: '', avatarUrl: ''};
   mockActiveTurn = null;
+  mockPendingChoices = {};
+  mockSubmitChoice.mockClear();
   mockControlOwner = undefined; mockCanWrite = undefined;
 
   mockSend.mockReset().mockResolvedValue(undefined);
@@ -405,6 +409,23 @@ test('shows the current model logo and selects the actionable model despite an e
 });
 
 
+const visualMessages = (root: TestRenderer.ReactTestRenderer) => root.root.findByType(ConversationMessageList).props.messages
+  .flatMap((row: {entries: any[]}) => row.entries);
+
+async function openWork(root: TestRenderer.ReactTestRenderer) {
+ const header = root.root.findAll(node => typeof node.props.accessibilityLabel === 'string' &&
+   node.props.accessibilityLabel.startsWith('工作过程：') && typeof node.props.onPress === 'function')[0];
+ expect(header).toBeDefined();
+ expect(header.props.accessibilityState.expanded).toBe(false);
+ await act(async () => header.props.onPress());
+}
+
+async function selectMessage(root: TestRenderer.ReactTestRenderer, id: string) {
+ const target = root.root.findAll(node => node.props.accessibilityLabel === `消息操作 ${id}` && typeof node.props.onPress === 'function')[0];
+ expect(target).toBeDefined();
+ await act(async () => target.props.onPress());
+}
+
 test.each(['send', 'reask'] as const)('shows one inline loading indicator immediately after %s, without creating or hiding message bubbles', async action => {
  openConfigSession(); const props = workspaceProps(); let root!: TestRenderer.ReactTestRenderer;
  mockWorkspaceMessages = [{messageId: 'previous-reply', uiMessageId: 'previous-reply', role: 'assistant', order: 1, payload: {content: 'previous full reply', aiName: 'Previous Model', toolCalls: [], reasoningContent: '', timestamp: '', completedTimestamp: ''}}];
@@ -424,6 +445,7 @@ test.each(['send', 'reask'] as const)('shows one inline loading indicator immedi
   await act(async () => root.root.findAllByType(TextInput).find(node => node.props.placeholder === '输入消息与 AI 聊天')!.props.onChangeText('new request'));
   await act(async () => {dispatched = root.root.findAll(node => node.props.accessibilityLabel === '发送' && typeof node.props.onPress === 'function')[0].props.onPress();});
  } else {
+  await selectMessage(root, 'previous-reply');
   await act(async () => {dispatched = root.root.findAll(node => node.props.accessibilityLabel === '重答' && node.props.onPress)[0].props.onPress();});
  }
  expect(indicators()).toHaveLength(1);
@@ -437,7 +459,7 @@ test.each(['send', 'reask'] as const)('shows one inline loading indicator immedi
  await act(async () => root.update(<WorkspaceShell {...props} />)); expect(indicators()).toHaveLength(1);
  mockActiveTurn = {...mockActiveTurn, event: 'assistant.completed', terminal: true};
  await act(async () => root.update(<WorkspaceShell {...props} />)); expect(indicators()).toHaveLength(0);
- expect(root.root.findByType(ConversationMessageList).props.messages).toEqual(mockWorkspaceMessages);
+ expect(visualMessages(root)).toEqual(mockWorkspaceMessages);
  await act(async () => root.unmount());
 });
 
@@ -498,6 +520,7 @@ test('forks from the message action and navigates only after confirmed completio
   await act(async () => {root = TestRenderer.create(<WorkspaceShell {...props} />);});
   await enterFixtureChat(root);
   mockSelectConversation.mockClear();
+  await selectMessage(root, 'ui-fork-message');
   const fork = root.root.findAll(node => node.props.accessibilityLabel === 'Fork会话' && typeof node.props.onPress === 'function')[0];
   expect(fork).toBeDefined();
   await act(async () => {await fork.props.onPress();});
@@ -519,6 +542,7 @@ test('renders document cards separately and edits only prose, never file labels 
   expect(root.root.findAll(node => node.props.accessibilityLabel === '消息文件附件').length).toBeGreaterThan(0);
   expect(root.root.findAllByType(Text).some(node => node.props.children === 'fixture.docx')).toBe(true);
   expect(root.root.findAllByType(Text).some(node => node.props.children === 'fixture.xlsx')).toBe(true);
+  await selectMessage(root, 'ui-mixed-files');
   const edit = root.root.findAll(node => node.props.accessibilityLabel === '编辑消息' && typeof node.props.onPress === 'function')[0];
   expect(edit.props.disabled).toBe(false);
   expect(root.root.findAll(node => node.props.accessibilityLabel === '删除消息')[0].props.disabled).toBe(true);
@@ -535,8 +559,8 @@ test('history model labels belong to each message across config changes, new rep
  mockConversationModel = 'Current Provider | current-model';
  const payload = {reasoningContent: '', toolCalls: [], timestamp: '', completedTimestamp: '', voiceName: ''};
  mockWorkspaceMessages = [
-  {messageId: 'model-a', uiMessageId: 'model-a', role: 'assistant', order: 1, payload: {...payload, content: 'reply A', aiName: 'Provider A|model-a'}},
-  {messageId: 'model-b', uiMessageId: 'model-b', role: 'assistant', order: 2, payload: {...payload, content: 'reply B', aiName: 'Provider B | model-b'}},
+  {messageId: 'model-a', uiMessageId: 'model-a', role: 'assistant', order: 1, payload: {...payload, content: 'reply A', answerStage: 'final', aiName: 'Provider A|model-a'}},
+  {messageId: 'model-b', uiMessageId: 'model-b', role: 'assistant', order: 2, payload: {...payload, content: 'reply B', answerStage: 'final', aiName: 'Provider B | model-b'}},
  ];
  const props = workspaceProps(); let root!: TestRenderer.ReactTestRenderer;
  const label = (id: string) => root.root.findAllByType(Text).filter(node => node.props.accessibilityLabel === `回复模型 ${id}`).map(node => node.props.children);
@@ -547,7 +571,7 @@ test('history model labels belong to each message across config changes, new rep
  await act(async () => root.update(<WorkspaceShell {...props} />));
  expect(label('model-a')).toEqual(['Provider A|model-a']); expect(label('model-b')).toEqual(['Provider B | model-b']);
  expect(JSON.stringify(mockWorkspaceMessages)).toBe(original);
- mockWorkspaceMessages = [...mockWorkspaceMessages, {messageId: 'model-c', uiMessageId: 'model-c', role: 'assistant', order: 3, payload: {...payload, content: 'reply C', aiName: mockConversationModel}}];
+ mockWorkspaceMessages = [...mockWorkspaceMessages, {messageId: 'model-c', uiMessageId: 'model-c', role: 'assistant', order: 3, payload: {...payload, content: 'reply C', answerStage: 'final', aiName: mockConversationModel}}];
  await act(async () => root.update(<WorkspaceShell {...props} />));
  expect(label('model-a')).toEqual(['Provider A|model-a']); expect(label('model-c')).toEqual(['Changed Provider | changed-model']);
  await act(async () => root.unmount());
@@ -588,7 +612,10 @@ test('document attachments have natural vertical height and assistant replies re
  expect(StyleSheet.flatten(attachment.parent!.props.style)).toMatchObject({flexDirection: 'row', flexGrow: 0, flexShrink: 0});
  const output = JSON.stringify(root.toJSON());
  expect(output).toContain('回复末尾保留'); expect(output).not.toContain('文件内容已保留'); expect(output).not.toContain('编辑正文不会');
- expect(root.root.findAll(node => node.props.accessibilityLabel === '复制消息' && typeof node.props.onPress === 'function')).toHaveLength(2);
+ for (const id of ['doc-user', 'doc-assistant']) {
+   await selectMessage(root, id);
+   expect(root.root.findAll(node => node.props.accessibilityLabel === '复制消息' && typeof node.props.onPress === 'function')).toHaveLength(1);
+ }
  await act(async () => root.unmount());
 });
 
@@ -712,8 +739,7 @@ test('keeps the real directory bubble followed by user, tool and assistant messa
   let root!: TestRenderer.ReactTestRenderer;
   await act(async () => {root = TestRenderer.create(<WorkspaceShell {...props} />);});
   await enterFixtureChat(root);
-  const list = root.root.findByType(ConversationMessageList);
-  expect(list.props.messages.map((row: any) => row.uiMessageId)).toEqual(['directory-ui', 'after-user-ui', 'after-tool-ui', 'after-reply-ui']);
+  expect(visualMessages(root).map((row: any) => row.uiMessageId)).toEqual(['directory-ui', 'after-user-ui', 'after-tool-ui', 'after-reply-ui']);
   expect(JSON.stringify(root.toJSON())).toContain('后续用户消息');
   expect(JSON.stringify(root.toJSON())).toContain('目录之后的回复');
   expect(root.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === '消息导航居中区域')).toHaveLength(0);
@@ -724,7 +750,7 @@ test('keeps the real directory bubble followed by user, tool and assistant messa
 });
 
 
-test('stream notifications never manufacture message cards or regroup the Desktop page', async () => {
+test('stream notifications never manufacture original messages or reset expanded tool details', async () => {
   openConfigSession();
   const props = workspaceProps();
   const tool = {id: 'first-tool', name: 'first_tool', status: 'executing', arguments: '[参数已隐藏]'};
@@ -740,9 +766,10 @@ test('stream notifications never manufacture message cards or regroup the Deskto
     {messageId: 'canonical-two', uiMessageId: 'real-ui-two', role: 'assistant', order: 2, payload: {...payload, toolCalls: [{id: 'second-tool', name: 'second_tool', status: 'executing'}]}},
   ];
   await act(async () => root.update(<WorkspaceShell {...props} />));
-  const keys = () => list().props.messages.map((message: any) => message.uiMessageId);
+  const keys = () => visualMessages(root).map((message: any) => message.uiMessageId);
   expect(keys()).toEqual(['real-ui-one', 'real-ui-two']);
-  expect(list().props.messages.map((message: any) => message.payload.toolCalls.map((call: any) => call.id))).toEqual([['first-tool'], ['second-tool']]);
+  expect(visualMessages(root).map((message: any) => message.payload.toolCalls.map((call: any) => call.id))).toEqual([['first-tool'], ['second-tool']]);
+  await openWork(root);
   const detailsButton = root.root.findAll(node => node.props.accessibilityLabel === '查看工具 first_tool 详情' && typeof node.props.onPress === 'function')[0];
   await act(async () => detailsButton.props.onPress());
   const details = () => root.root.findAllByType(ScrollView).filter(node => node.props.accessibilityLabel === '工具 first_tool 输入输出');
@@ -784,11 +811,11 @@ test('expanding a real earlier tool leaves every later loaded message mounted an
   await enterFixtureChat(root);
   const tail = () => root.root.findAll(node => node.props.testID === 'message-row-later-59' && node.props.onLayout)[0];
   const mountedTail = tail();
+  await openWork(root);
   const toggle = () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 earlier_tool 详情' && node.props.onPress)[0];
   await act(async () => toggle().props.onPress());
   expect(tail()).toBe(mountedTail);
-  const list = root.root.findByType(ConversationMessageList);
-  expect(list.props.messages.map((row: any) => row.uiMessageId)).toEqual(['first', ...Array.from({length: 60}, (_, index) => `later-${index}`)]);
+  expect(visualMessages(root).map((row: any) => row.uiMessageId)).toEqual(['first', ...Array.from({length: 60}, (_, index) => `later-${index}`)]);
   const inner = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 earlier_tool 输入输出')!;
   expect(StyleSheet.flatten(inner.props.style)).toMatchObject({height: 184, flexGrow: 0});
   expect(inner.findAllByType(Text).some(node => typeof node.props.children === 'string' && node.props.children.includes('safe output'))).toBe(true);
@@ -822,6 +849,7 @@ test('renders one theme-consistent right navigation rail and resends only the fi
   for (const label of ['跳到顶部', '上一条消息', '下一条消息', '跳到底部']) {
     expect(root.root.findAll(node => node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')).toHaveLength(1);
   }
+  await selectMessage(root, 'user-final-fixture');
   const resend = root.root.findAll(node => node.props.accessibilityLabel === '重发送' && typeof node.props.onPress === 'function');
   expect(resend).toHaveLength(1);
   await act(async () => resend[0].props.onPress());
@@ -849,6 +877,60 @@ test('keeps trigger-ratio edit drafts and validates only when saving, and labels
   await act(async () => root.unmount());
 });
 
+test('work message long press forks its original ID and normal messages fold to three lines', async () => {
+ openConfigSession();
+ const props = workspaceProps();
+ const payload = {content: '', reasoningContent: '', timestamp: '', completedTimestamp: '', toolCalls: []};
+ mockWorkspaceMessages = [
+  {messageId: 'user', uiMessageId: 'original-user-id', role: 'user', order: 1, payload: {...payload, content: 'text before work'}},
+  {messageId: 'assistant', uiMessageId: 'original-process-id', role: 'assistant', order: 2, payload: {...payload, content: 'checking file', answerStage: 'process'}},
+  {messageId: 'assistant-final', uiMessageId: 'original-final-id', role: 'assistant', order: 3, payload: {...payload, content: 'final answer', answerStage: 'final'}},
+ ];
+ (props.requestTracked as jest.Mock).mockReturnValue({requestId: 'request-fork-mobile', response: Promise.resolve({ok: true})});
+ const originalRequest = props.request;
+ props.request = jest.fn(async (id: string, method: string, params: any) => method === 'conversation.request.get'
+  ? {requestId: 'request-fork-mobile', terminal: true, event: 'conversation.operation.completed', result: {forkedConversationId: 'forked-mobile-fixture'}}
+  : originalRequest(id, method, params)) as RemoteRequest;
+ let root!: TestRenderer.ReactTestRenderer;
+ try {
+  await act(async () => {root = TestRenderer.create(<WorkspaceShell {...props} />);});
+  await enterFixtureChat(root);
+  expect(root.root.findAllByType(Text).some(node => node.props.children === 'checking file')).toBe(false);
+  await act(async () => button(root, '折叠消息').props.onPress());
+  expect(root.root.findAllByType(Text).find(node => node.props.children === 'text before work')?.props.numberOfLines).toBe(3);
+  await openWork(root);
+  const original = root.root.findAll(node => node.props.accessibilityLabel === '消息操作 original-process-id' &&
+    typeof node.props.onLongPress === 'function')[0];
+  await act(async () => original.props.onLongPress());
+  await act(async () => button(root, 'Fork会话').props.onPress());
+  expect(props.requestTracked).toHaveBeenCalledWith(props.desktop.id, 'conversation.message.fork',
+    expect.objectContaining({uiMessageId: 'original-process-id'}), 30000);
+ } finally {if (root) await act(async () => root.unmount());}
+});
+
+test('a pending tool choice opens independently of the collapsed work and can be postponed', async () => {
+  openConfigSession();
+  mockWorkspaceMessages = [{messageId: 'choice-x', uiMessageId: 'choice-x', role: 'assistant', order: 1,
+    payload: {content: '', reasoningContent: '', toolCalls: [{id: 'choose', name: 'ask_user_choice', status: 'awaiting'}]}}];
+  mockPendingChoices = {choose: {conversationId: 'conversation-shell-fixture', requestId: 'active-choice', questions: [
+    {question: '继续哪一步？', header: '', options: [{label: '分析', description: ''}]},
+  ]}, ignored: {conversationId: 'different-session', questions: [{question: '别的会话', header: '', options: []}]}};
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
+    await enterFixtureChat(root);
+    expect(root.root.findAllByType(Text).some(node => node.props.children === '需要你的选择')).toBe(true);
+    expect(root.root.findAllByType(Text).some(node => node.props.children === '别的会话')).toBe(false);
+    expect(root.root.findAll(node => node.props.accessibilityLabel === '查看工具 ask_user_choice 详情')).toHaveLength(0);
+    await act(async () => button(root, '稍后').props.onPress());
+    expect(root.root.findAllByType(Text).some(node => node.props.children === '需要你的选择')).toBe(false);
+    await act(async () => button(root, '回答待确认的问题').props.onPress());
+    await act(async () => button(root, '分析').props.onPress());
+    await act(async () => button(root, '提交选择').props.onPress());
+    expect(mockSubmitChoice).toHaveBeenCalledWith('choose', [{questionIndex: 0, type: 'options', selected: ['分析'], question: '继续哪一步？'}]);
+  } finally {if (root) await act(async () => root.unmount());}
+});
+
 test('renders tool arguments and MCP text blocks as friendly fields instead of raw JSON', async () => {
   openConfigSession();
   mockWorkspaceMessages = [{
@@ -863,6 +945,7 @@ test('renders tool arguments and MCP text blocks as friendly fields instead of r
   try {
     await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
     await enterFixtureChat(root);
+    await openWork(root!);
     await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 read_file 详情' && node.props.onPress)[0].props.onPress());
     const detail = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 read_file 输入输出')!;
     const text = detail.findAllByType(Text).map(node => String(node.props.children || '')).join('\n');
@@ -898,7 +981,8 @@ test('shows a fixed-height scrollable safe tool detail panel', async () => {
   let root!: TestRenderer.ReactTestRenderer;
   await act(async () => { root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />); });
   await enterFixtureChat(root);
-  await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 safe_tool 详情')[0].props.onPress());
+  await openWork(root!);
+    await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '查看工具 safe_tool 详情')[0].props.onPress());
   const details = root.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 safe_tool 输入输出');
   expect(StyleSheet.flatten(details?.props.style).height).toBe(184);
   expect(root.root.findAllByType(Text).some(node => node.props.children === '输入参数')).toBe(true);
@@ -914,6 +998,7 @@ test.each(['[参数已隐藏]', undefined, null, ''])('does not label unavailabl
   try {
     await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
     await enterFixtureChat(root!);
+    await openWork(root!);
     await act(async () => root!.root.findAll(node => node.props.accessibilityLabel === '查看工具 fixture_tool 详情' && node.props.onPress)[0].props.onPress());
     const detail = root!.root.findAllByType(ScrollView).find(node => node.props.accessibilityLabel === '工具 fixture_tool 输入输出')!;
     const displayed = detail.findAllByType(Text).map(node => node.props.children);
@@ -1111,6 +1196,8 @@ test('shows the Desktop timestamp for a tool-only assistant message without a co
   await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '打开侧边栏')[0].props.onPress());
   await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '已打开会话')[0].props.onPress());
   await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '打开会话 Tool Time Fixture')[0].props.onPress());
+  await openWork(root);
+  expect(root.root.findAllByType(View).filter(node => String(node.props.testID || '').startsWith('message-bubble-'))).toHaveLength(0);
   const time = root.root.findAll(node => node.props.accessibilityLabel === 'AI 回复时间');
   expect(time.length).toBeGreaterThan(0);
   expect(time.some(node => (Array.isArray(node.props.children) ? node.props.children.join('') : String(node.props.children)).match(/2026\/10\/20\s+12:34/))).toBe(true);

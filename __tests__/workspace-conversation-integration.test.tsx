@@ -315,7 +315,8 @@ it.each(['标记', '底部按钮', '手势', '切换会话'] as const)('protects
     await act(async () => input().props.onChangeText('begin first turn'));
     await act(async () => action(root, '发送').props.onPress());
     await act(async () => f.emit('assistant.delta', 'fixture-send-1', 1, {uiMessageId: 'row-12', textDelta: ' live', textOffset: 9}));
-    const fullReply = () => list().props.messages.find((message: {uiMessageId: string}) => message.uiMessageId === 'row-12')?.payload.content;
+    const visibleMessages = () => list().props.messages.flatMap((entry: {entries: any[]}) => entry.entries);
+    const fullReply = () => visibleMessages().find((message: {uiMessageId: string}) => message.uiMessageId === 'row-12')?.payload.content;
     expect(fullReply()).toBe('partial A live'); // Still live at the newest edge.
     await act(async () => {
       scroll().props.onLayout({nativeEvent:{layout:{height:500}}});
@@ -353,9 +354,9 @@ it.each(['标记', '底部按钮', '手势', '切换会话'] as const)('protects
 
     if (returnPath === '切换会话') {
       await act(async () => root.root.findAll(node => typeof node.props.onConversationMenu === 'function')[0].props.onSelectConversation(B));
-      expect(list().props.messages.map((message: any) => message.payload.content)).toEqual(['other conversation']);
+      expect(visibleMessages().map((message: any) => message.payload.content)).toEqual(['other conversation']);
       await act(async () => f.emit('assistant.delta', 'fixture-send-2', 2, {uiMessageId: 'row-14', textDelta: ' late old room'}));
-      expect(list().props.messages.map((message: any) => message.payload.content)).toEqual(['other conversation']);
+      expect(visibleMessages().map((message: any) => message.payload.content)).toEqual(['other conversation']);
     } else {
       if (returnPath === '标记') await act(async () => button(root, '有新回复').props.onPress());
       if (returnPath === '底部按钮') await act(async () => action(root, '跳到底部').props.onPress());
@@ -367,9 +368,9 @@ it.each(['标记', '底部按钮', '手势', '切换会话'] as const)('protects
         expect(list().props.messages).toBe(frozenRows); // The 48pt exit threshold isn't a return.
         await act(async () => scroll().props.onScrollEndDrag(motion(0, 320)));
       }
-      expect(list().props.messages.at(-1)?.payload.content).toBe('fresh reply B');
+      expect(visibleMessages().at(-1)?.payload.content).toBe('fresh reply B');
       await act(async () => f.emit('assistant.delta', 'fixture-send-2', 2, {uiMessageId: 'row-14', textDelta: ' now live', textOffset: 13}));
-      expect(list().props.messages.at(-1)?.payload.content).toBe('fresh reply B now live');
+      expect(visibleMessages().at(-1)?.payload.content).toBe('fresh reply B now live');
     }
     expect(text('有新回复')).toBe(false);
   } finally {if (root) await act(async () => root.unmount());}

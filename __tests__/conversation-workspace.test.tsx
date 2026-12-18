@@ -1165,6 +1165,65 @@ describe('conversation workspace state boundaries', () => {
     await act(async () => { root.unmount(); });
   });
 
+  it.each([undefined, true])('sends an interruption target only on the verified Desktop capability (%s)', async capability => {
+    const f = fixture();
+    const base = f.rpc.getMockImplementation()!;
+    const frozen = require('../packages/remote-contract/fixtures/v1.0-view.json');
+    const currentRequest = 'request-active-desktop-fixture';
+    f.rpc.mockImplementation((id, method, params) => {
+      if (method === 'remote.status.get') return Promise.resolve({capabilities: ['remote.contract.negotiate']});
+      if (method === 'remote.contract.negotiate') return Promise.resolve({selected: {major: 1, minor: 1}, capabilities: ['conversation.view.v1', 'conversation.runtime.v1', 'conversation.invalidation.v1'], serverEpoch: frozen.serverEpoch, limits: {eventRetention: 512, operationRetentionMs: 1800000}});
+      if (method === 'conversation.view.get') return Promise.resolve({...frozen,
+        page: {...frozen.page, conversation: {...frozen.page.conversation, conversationId: A}},
+        runtime: {...frozen.runtime, conversationId: A, control: {owner: 'this_device', canWrite: true},
+          execution: {state: 'running', operationId: currentRequest, phase: null},
+          ...(capability === undefined ? {} : {supportsSendInterrupt: capability})}});
+      return base(id, method, params);
+    });
+    let root!: TestRenderer.ReactTestRenderer;
+    try {
+      await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+      expect(f.state.activeTurn?.requestId).toBe(currentRequest);
+      f.response.resolve({ok: true, queued: true, position: 1});
+      await act(async () => {await f.state.sendMessage('Please interrupt with this input');});
+      const sent = (f.tracked as jest.Mock).mock.calls.find(call => call[1] === 'conversation.send');
+      expect(sent?.[2]).toMatchObject({conversationId: A, text: 'Please interrupt with this input'});
+      expect(sent?.[2]?.interruptRequestId).toBe(capability ? currentRequest : undefined);
+      expect(f.state.activeTurn?.requestId).toBe(currentRequest);
+      expect(f.rpc.mock.calls.some(call => call[1] === 'conversation.cancel')).toBe(false);
+    } finally {
+      await act(async () => root?.unmount());
+    }
+  });
+
+  it('cannot dismiss or reopen the current choice from a previous request or another conversation', async () => {
+    const f = fixture();
+    let root!: TestRenderer.ReactTestRenderer;
+    const toolCallId = 'reused-tool-choice-id';
+    try {
+      await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+      f.response.resolve({ok: true});
+      await act(async () => {await f.state.sendMessage('Current request');});
+      const questions = [{question: 'Current question', header: '', options: [{label: 'Yes', description: ''}]}];
+      await act(async () => { f.emit('conversation.choice.required', 10, {toolCallId, questions}); });
+      expect(f.state.pendingChoices[toolCallId]?.questions).toEqual(questions);
+      await act(async () => {
+        f.emit('conversation.choice.resolved', 99, {conversationId: B, toolCallId});
+        f.emit('conversation.choice.resolved', 99, {requestId: 'older-request-id-fixture', toolCallId});
+        f.emit('conversation.choice.required', 99, {requestId: 'older-request-id-fixture', toolCallId,
+          questions: [{...questions[0], question: 'Wrong request'}]});
+      });
+      expect(f.state.pendingChoices[toolCallId]?.questions).toEqual(questions);
+      await act(async () => {
+        f.emit('conversation.choice.resolved', 11, {toolCallId});
+        f.emit('conversation.choice.required', 10, {toolCallId, questions});
+      });
+      expect(f.state.pendingChoices[toolCallId]).toBeUndefined();
+    } finally {
+      await act(async () => root?.unmount());
+    }
+  });
+
   it('exposes ask_user_choice immediately and submits custom or discuss responses without refresh', async () => {
     const f = fixture();
     let root!: TestRenderer.ReactTestRenderer;

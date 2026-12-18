@@ -84,6 +84,11 @@ export type RemoteAttachmentReference = {
 };
 
 export type RemoteMessagePayload = {
+  origin?: 'view_image' | 'view_pdf';
+  sourceToolCallId?: string;
+  answerStage?: 'process' | 'final';
+  startTime?: number;
+  endTime?: number;
   content: unknown;
   reasoningContent: string;
   summary: string;
@@ -450,11 +455,12 @@ export function createRemoteApi({
       conversationId: string,
       text: string,
       uploadIds: string[] = [],
+      interruptRequestId?: string,
     ) {
       return requestTracked<ConversationCommandResult>(
         desktopId,
         'conversation.send',
-        {conversationId, text, uploadIds},
+        {conversationId, text, uploadIds, ...(interruptRequestId ? {interruptRequestId} : {})},
         30_000,
       );
     },
