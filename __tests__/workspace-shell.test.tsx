@@ -598,7 +598,7 @@ test('history without a model snapshot never borrows the current model or invent
 });
 
 
-test('document attachments have natural vertical height and assistant replies remain in one full-width bubble', async () => {
+test('document attachments have natural vertical height and assistant replies keep one adaptive-width bubble', async () => {
  openConfigSession();
  const reply = '> 文档分析\n\n' + Array.from({length: 7}, (_, i) => `- 第${i}项\n  - 子项正文\n\n`).join('') + '| 章节 | 内容 | 状态 | 原文 | 建议 |\n|---|---|---|---|---|\n| A | B | C | D | E |\n\n回复末尾保留';
  const base = {reasoningContent: '', toolCalls: [], timestamp: '', completedTimestamp: ''};
@@ -607,7 +607,7 @@ test('document attachments have natural vertical height and assistant replies re
  await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
  await enterFixtureChat(root);
  const bubble = root.root.findAllByType(View).filter(node => node.props.testID === 'message-bubble-doc-assistant');
- expect(bubble).toHaveLength(1); expect(StyleSheet.flatten(bubble[0].props.style)).toMatchObject({width: '100%', flexGrow: 0, flexShrink: 0});
+ expect(bubble).toHaveLength(1); expect(StyleSheet.flatten(bubble[0].props.style)).toMatchObject({maxWidth: '100%', flexGrow: 0, flexShrink: 0});
  const attachment = root.root.findAllByType(Text).find(node => node.props.children === 'synthetic.docx')!;
  expect(StyleSheet.flatten(attachment.parent!.props.style)).toMatchObject({flexDirection: 'row', flexGrow: 0, flexShrink: 0});
  const output = JSON.stringify(root.toJSON());

@@ -1834,8 +1834,6 @@ const ChatPage = React.forwardRef<
       [reading.rows, shownStreamId, shownLoading]);
     const [selectedRow, setSelectedRow] = useState('');
     const [contextRow, setContextRow] = useState('');
-    const composerRef = useRef({onDraft, draft, desktopId, conversationId});
-    composerRef.current = {onDraft, draft, desktopId, conversationId};
     useEffect(() => { setSelectedRow(''); setContextRow(''); setDismissedChoice(''); }, [desktopId, conversationId]);
     const goToLatest = () => list.current?.bottom(!reading.hasDeferred);
     const actions = useRef({onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice});
@@ -1886,11 +1884,6 @@ const ChatPage = React.forwardRef<
                 onSelect={() => setSelectedRow(current => current === selection ? '' : selection)}
                 onContext={() => {setSelectedRow(selection); setContextRow(selection);}}
                 onDismissContext={() => setContextRow('')}
-                onPaste={mayCompose ? async () => {
-                  const value = await Clipboard.getString();
-                  const current = composerRef.current;
-                  if (value && current.desktopId === desktopId && current.conversationId === conversationId) current.onDraft(current.draft + value);
-                } : undefined}
                 desktopId={desktopId}
                 conversationId={conversationId}
                 request={request}
@@ -2467,7 +2460,7 @@ function WorkProcess({row, steps, children}: {row: TimelineRow; steps: RemoteMes
 const MessageCard = React.memo(function MessageCardView({
   message, desktopId, conversationId, request, userName, userAvatar, assistantName, assistantAvatar,
   pendingChoices, reask, resend, onFork, onEdit, onDelete, writable, editWritable,
-  joined, process, reasoningOnly, selected, showContext, onSelect, onContext, onDismissContext, onPaste,
+  joined, process, reasoningOnly, selected, showContext, onSelect, onContext, onDismissContext,
 }: {
   message: RemoteMessage;
   desktopId: string;
@@ -2493,7 +2486,6 @@ const MessageCard = React.memo(function MessageCardView({
   onSelect: () => void;
   onContext: () => void;
   onDismissContext: () => void;
-  onPaste?: () => Promise<void>;
 }) {
   const styles = useThemedStyles(baseStyles);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
@@ -2527,7 +2519,6 @@ const MessageCard = React.memo(function MessageCardView({
   const menu: Array<{label: string; icon: string; run: () => unknown; disabled?: boolean}> = [
     {label: '复制消息', icon: 'copy', run: () => Clipboard.setString(copyText())},
     {label: '复制为图片', icon: 'copyImage', run: copyImage},
-    ...(onPaste ? [{label: '粘贴到输入框', icon: 'paste', run: onPaste}] : []),
     ...(editableMessage ? [{label: '编辑消息', icon: 'edit', run: onEdit, disabled: !(editWritable ?? writable)}] : []),
     ...(editableMessage ? [{label: 'Fork会话', icon: 'fork', run: onFork, disabled: !writable}, {label: '删除消息', icon: 'delete', run: onDelete, disabled: !writable}] : []),
     ...(reask ? [{label: '重答', icon: 'reask', run: reask}] : []),
@@ -2577,7 +2568,7 @@ const MessageCard = React.memo(function MessageCardView({
   left.userAvatar === right.userAvatar && left.assistantName === right.assistantName && left.assistantAvatar === right.assistantAvatar &&
   left.pendingChoices === right.pendingChoices && left.writable === right.writable && left.editWritable === right.editWritable &&
   left.joined === right.joined && left.process === right.process && left.reasoningOnly === right.reasoningOnly && left.selected === right.selected &&
-  left.showContext === right.showContext && Boolean(left.onPaste) === Boolean(right.onPaste) &&
+  left.showContext === right.showContext &&
   Boolean(left.reask) === Boolean(right.reask) && Boolean(left.resend) === Boolean(right.resend));
 
 function FoldCard({title, text}: {title: string; text: string}) {
@@ -3131,7 +3122,7 @@ const baseStyles = StyleSheet.create({
   chatViewport: {flex: 1, minHeight: 0, position: 'relative'},
   chatMessages: {flex: 1, minHeight: 0},
   messageList: {padding: 16, paddingBottom: 14, gap: 16},
-  messageWrap: {width: '94%', maxWidth: '94%', minWidth: 0, flexGrow: 0, flexShrink: 0, gap: 7},
+  messageWrap: {minWidth: 260, maxWidth: '94%', flexGrow: 0, flexShrink: 0, gap: 7},
   messageLeft: {alignSelf: 'flex-start'},
 
 
@@ -3156,7 +3147,7 @@ const baseStyles = StyleSheet.create({
   messageModel: {maxWidth: 150, color: C.muted, fontSize: 10},
   messageTime: {fontSize: 10, color: C.muted, fontVariant: ['tabular-nums']},
   messageTimeRight: {textAlign: 'right'},
-  messageBubble: {width: '100%', minWidth: 0, flexGrow: 0, flexShrink: 0, borderRadius: 20, padding: 13, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line},
+  messageBubble: {maxWidth: '100%', minWidth: 0, flexGrow: 0, flexShrink: 0, borderRadius: 20, padding: 13, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line},
   userBubble: {backgroundColor: C.user, borderTopRightRadius: 6},
   assistantBubble: {backgroundColor: C.surface, borderTopLeftRadius: 6},
   foldTitle: {color: C.text, fontSize: 12, fontWeight: '600'},
@@ -3187,7 +3178,7 @@ const baseStyles = StyleSheet.create({
   choiceOptionCopy: {flex: 1, minWidth: 0, gap: 2},
   choiceOptionLabel: {color: C.text, fontSize: 13, fontWeight: '600'},
   choiceOptionDesc: {color: C.muted, fontSize: 11, lineHeight: 16},
-  captureSurface: {backgroundColor: C.background, gap: 6, width: '100%', flexGrow: 0, flexShrink: 0},
+  captureSurface: {backgroundColor: C.background, gap: 6, maxWidth: '100%', flexGrow: 0, flexShrink: 0},
   workProcess: {paddingVertical: 6, gap: 3},
   timelineHeader: {minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   stepHeader: {minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 5},
@@ -3197,9 +3188,9 @@ const baseStyles = StyleSheet.create({
   workDivider: {borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line, marginBottom: 6},
   thoughtText: {borderLeftWidth: 2, borderLeftColor: C.line, marginLeft: 5, marginVertical: 5, paddingLeft: 11, fontSize: 13, lineHeight: 21, color: C.muted},
   hiddenProcess: {display: 'none'},
-  processEntry: {width: '100%', maxWidth: '100%', paddingVertical: 2},
+  processEntry: {maxWidth: '100%', paddingVertical: 2},
   inlineCapture: {backgroundColor: C.surface, gap: 3},
-  inlineBody: {width: '100%', minWidth: 0, paddingVertical: 3},
+  inlineBody: {maxWidth: '100%', minWidth: 0, paddingVertical: 3},
   timelineSelected: {outlineWidth: 1, outlineColor: C.primary, outlineStyle: 'dashed', outlineOffset: 2, borderRadius: 8, zIndex: 5},
   timelineActions: {position: 'absolute', top: 6, right: -10, zIndex: 3, padding: 3, borderRadius: 12, backgroundColor: C.surface, borderColor: C.line, borderWidth: 1},
   timelineAction: {height: 30, width: 30, alignItems: 'center', justifyContent: 'center'},
