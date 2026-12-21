@@ -77,6 +77,8 @@ import {KeyboardDock} from './KeyboardDock';
 
 import {ConversationMessageList, MessageLayoutInteractionContext, MessageNestedScrollContext, type ConversationMessageListHandle} from './ConversationMessageList';
 
+import {buildTurnRows, isCompaction, isRealUser, isToolAttachment, projectTimeline, workElapsed, type TimelineRow} from './conversationTimeline';
+import {copyMessageAsImage} from '../native/MessageImage';
 import {ConversationLoading} from './ConversationLoading';
 import {useConversationReadingTail, type ConversationTail, type PendingChatChoice} from './useConversationReadingTail';
 
@@ -1809,7 +1811,7 @@ const ChatPage = React.forwardRef<
     React.useImperativeHandle(ref, () => list.current!);
     const lastVisibleMessage = [...messages]
       .reverse()
-      .find(message => message.role === 'user' || message.role === 'assistant');
+      .find(message => isRealUser(message) || (message.role === 'assistant' && !isCompaction(message)));
     const lastAssistant = lastVisibleMessage?.role === 'assistant' ? lastVisibleMessage.uiMessageId : '';
     const lastUser = lastVisibleMessage?.role === 'user' ? lastVisibleMessage.uiMessageId : '';
     // Desktop already chose message boundaries. Never merge them into a live
@@ -1819,13 +1821,22 @@ const ChatPage = React.forwardRef<
     const preview = activeTurn?.submittedText && !activeTurn.historyLoaded &&
       (activeTurn.submittedUiMessageId || activeTurn.event === 'conversation.command.pending' || activeTurn.event === 'conversation.command.recovering') &&
       !messages.some(message => message.uiMessageId === activeTurn.submittedUiMessageId) ? activeTurn.submittedText : '';
-    const detachedChoices = Object.entries(pendingChoices || {})
-      .filter(([toolCallId, pending]) => pending.conversationId === conversationId &&
-        !rows.some(message => message.payload.toolCalls?.some(tool => tool.id === toolCallId)));
-    const reading = useConversationReadingTail(rows, {loading, preview, localSends, queuedSends, detachedChoices},
+    const currentChoice = Object.entries(pendingChoices || {}).find(([, pending]) => pending.conversationId === conversationId);
+    const choiceId = currentChoice?.[0] || '';
+    const [dismissedChoice, setDismissedChoice] = useState('');
+    const choiceKey = choiceId ? JSON.stringify([desktopId, conversationId, currentChoice?.[1].requestId || '', choiceId]) : '';
+    const reading = useConversationReadingTail(rows, {loading, streamingId: activeTurn?.streamingUiMessageId, preview, localSends, queuedSends, detachedChoices: []},
       activeTurn?.streamingUiMessageId || (loading ? lastAssistant : ''));
     const {loading: shownLoading, preview: shownPreview, localSends: shownLocalSends,
-      queuedSends: shownQueuedSends, detachedChoices: shownChoices} = reading.tail;
+      queuedSends: shownQueuedSends} = reading.tail;
+    const shownStreamId = reading.tail.streamingId || '';
+    const timeline = useMemo(() => buildTurnRows(projectTimeline(reading.rows, hasMessageBubble, shownStreamId, shownLoading)),
+      [reading.rows, shownStreamId, shownLoading]);
+    const [selectedRow, setSelectedRow] = useState('');
+    const [contextRow, setContextRow] = useState('');
+    const composerRef = useRef({onDraft, draft, desktopId, conversationId});
+    composerRef.current = {onDraft, draft, desktopId, conversationId};
+    useEffect(() => { setSelectedRow(''); setContextRow(''); setDismissedChoice(''); }, [desktopId, conversationId]);
     const goToLatest = () => list.current?.bottom(!reading.hasDeferred);
     const actions = useRef({onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice});
     actions.current = {onFork, onEdit, onDelete, onReask, onResendUser, onSubmitChoice};
@@ -1841,7 +1852,7 @@ const ChatPage = React.forwardRef<
         <View style={styles.chatViewport}>
         <ConversationMessageList
           ref={list}
-          messages={reading.rows}
+          messages={timeline}
           style={styles.chatMessages}
           contentContainerStyle={styles.messageList}
           onPinnedChange={reading.onPinnedChange}
@@ -1856,41 +1867,67 @@ const ChatPage = React.forwardRef<
               </Pressable>
             ) : null
           }
-          footer={shownPreview || shownLoading ? <View>
+          footer={shownPreview || (shownLoading && !timeline.some(row => row.active)) ? <View>
             {shownPreview ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{shownPreview}</Text></View> : null}
-            {shownLoading ? <ConversationLoading /> : null}
+            {shownLoading && !timeline.some(row => row.active) ? <ConversationLoading /> : null}
           </View> : null}
-          renderMessage={item => (
-            <MessageCard
-              message={item}
-              desktopId={desktopId}
-              conversationId={conversationId}
-              request={request}
-              userName={userName}
-              userAvatar={userAvatar}
-              assistantName={assistantName}
-              assistantAvatar={assistantAvatar}
-              pendingChoices={pendingChoices}
-              onSubmitChoice={(...args) => actions.current.onSubmitChoice(...args)}
-              onFork={() => {actions.current.onFork(item).catch(() => undefined);}}
-              onEdit={() => actions.current.onEdit(item)}
-              onDelete={() => actions.current.onDelete(item)}
-              writable={writable && (!activeTurn || activeTurn.terminal)}
-              editWritable={writable && (!activeTurn || activeTurn.terminal || item.role === 'user' ||
-                item.uiMessageId !== (activeTurn.streamingUiMessageId || lastAssistant))}
-              choiceWritable={writable}
-              reask={
-                writable && (!activeTurn || activeTurn.terminal) && item.uiMessageId === lastAssistant
-                  ? () => actions.current.onReask(item.uiMessageId).catch(() => undefined)
-                  : undefined
-              }
-              resend={
-                writable && (!activeTurn || activeTurn.terminal) && item.uiMessageId === lastUser
-                  ? () => actions.current.onResendUser(item.uiMessageId).catch(() => undefined)
-                  : undefined
-              }
-            />
-          )}
+          renderMessage={row => {
+            const renderEntry = (item: RemoteMessage, process: boolean, reasoningOnly = false) => {
+              const selection = JSON.stringify([item.uiMessageId, process, reasoningOnly]);
+              return (
+              <MessageCard
+                key={selection}
+                joined={row.kind === 'work'}
+                message={item}
+                process={process}
+                reasoningOnly={reasoningOnly}
+                selected={selectedRow === selection}
+                showContext={contextRow === selection}
+                onSelect={() => setSelectedRow(current => current === selection ? '' : selection)}
+                onContext={() => {setSelectedRow(selection); setContextRow(selection);}}
+                onDismissContext={() => setContextRow('')}
+                onPaste={mayCompose ? async () => {
+                  const value = await Clipboard.getString();
+                  const current = composerRef.current;
+                  if (value && current.desktopId === desktopId && current.conversationId === conversationId) current.onDraft(current.draft + value);
+                } : undefined}
+                desktopId={desktopId}
+                conversationId={conversationId}
+                request={request}
+                userName={userName}
+                userAvatar={userAvatar}
+                assistantName={assistantName}
+                assistantAvatar={assistantAvatar}
+                pendingChoices={pendingChoices}
+                onFork={() => {actions.current.onFork(item).catch(() => undefined);}}
+                onEdit={() => actions.current.onEdit(item)}
+                onDelete={() => actions.current.onDelete(item)}
+                writable={writable && (!activeTurn || activeTurn.terminal)}
+                editWritable={writable && (!activeTurn || activeTurn.terminal || item.role === 'user' ||
+                  item.uiMessageId !== (activeTurn.streamingUiMessageId || lastAssistant))}
+                reask={!reasoningOnly && writable && (!activeTurn || activeTurn.terminal) && item.uiMessageId === lastAssistant
+                  ? () => actions.current.onReask(item.uiMessageId).catch(() => undefined) : undefined}
+                resend={writable && (!activeTurn || activeTurn.terminal) && item.uiMessageId === lastUser
+                  ? () => actions.current.onResendUser(item.uiMessageId).catch(() => undefined) : undefined}
+              />
+              );
+            };
+            if (row.kind !== 'work') return renderEntry(row.entries[0], false);
+            const steps = row.reply ? row.entries.slice(0, -1) : row.entries;
+            const identity = row.entries.find(item => item.role === 'assistant') || row.entries[0];
+            return (
+              <View style={[styles.messageWrap, styles.messageLeft]}>
+                <MessageIdentity message={identity} name={assistantName || 'Assistant'} avatar={assistantAvatar} />
+                <View style={[styles.messageBubble, styles.assistantBubble, styles.workProcess]} testID={`turn-${row.uiMessageId}`}>
+                  <WorkProcess row={row} steps={steps}>
+                    {steps.map(item => renderEntry(item, true))}
+                    {row.reasoningBridge ? renderEntry(row.reasoningBridge, true, true) : null}
+                  </WorkProcess>
+                  {row.reply ? renderEntry(row.reply, false) : null}
+                </View>
+              </View>
+            );
+          }}
         />
         {reading.hasDeferred ? <View pointerEvents="box-none" style={styles.chatLatestDock}>
           <Pressable accessibilityRole="button" style={styles.chatLatestButton} onPress={goToLatest}>
@@ -1908,15 +1945,20 @@ const ChatPage = React.forwardRef<
         </View> : null}
         </View>
 
-        {shownChoices.map(([toolCallId, pending]) => (
-          <LiveChoiceCard
-            key={toolCallId}
-            toolCallId={toolCallId}
-            pending={pending}
-            writable={writable && Boolean(pendingChoices[toolCallId])}
-            onSubmit={onSubmitChoice}
-          />
-        ))}
+        {currentChoice && dismissedChoice === choiceKey ? <Pressable accessibilityRole="button" style={styles.choiceRecall} onPress={() => setDismissedChoice('')}><Text style={styles.link}>回答待确认的问题</Text></Pressable> : null}
+        {currentChoice && dismissedChoice !== choiceKey ? <Modal transparent animationType="fade" visible
+          onRequestClose={() => setDismissedChoice(choiceKey)}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.timelineOverlay}>
+            <View accessibilityViewIsModal style={styles.timelineDialog}>
+              <View style={styles.timelineHeader}><Text style={styles.foldTitle}>需要你的选择</Text>
+                <Pressable accessibilityRole="button" onPress={() => setDismissedChoice(choiceKey)}><Text style={styles.link}>稍后</Text></Pressable>
+              </View>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <LiveChoiceCard key={choiceKey} toolCallId={choiceId} pending={currentChoice[1]} writable={writable} onSubmit={onSubmitChoice} />
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal> : null}
         {shownLocalSends.map(item => (
           <View key={`local:${item.id}`} style={styles.queueItem}>
             <Text numberOfLines={2} style={styles.queueText}>
@@ -2288,6 +2330,7 @@ function ToggleRow({
 }
 
 export function shouldRenderMessage(message: RemoteMessage): boolean {
+  if (isCompaction(message)) return true;
   if (message.role !== 'assistant') return true;
   const content = renderText(message.payload.content);
   const reasoning = String(message.payload.reasoningContent || '').trim();
@@ -2316,13 +2359,15 @@ function LiveChoiceCard({
   const styles = useThemedStyles(baseStyles);
   const [answers, setAnswers] = useState<Record<number, {type: 'options' | 'custom' | 'discuss'; value?: string}>>({});
   const [submitting, setSubmitting] = useState(false);
+  const submitInProgress = useRef(false);
   const [error, setError] = useState('');
   const complete = pending.questions.every((question, index) => {
     const answer = answers[index];
     return Boolean(answer && (answer.type !== 'custom' || answer.value?.trim()));
   });
   const submit = async () => {
-    if (!writable || !complete || submitting) return;
+    if (!writable || !complete || submitInProgress.current) return;
+    submitInProgress.current = true;
     setSubmitting(true);
     setError('');
     try {
@@ -2335,6 +2380,7 @@ function LiveChoiceCard({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '提交选择失败。');
     } finally {
+      submitInProgress.current = false;
       setSubmitting(false);
     }
   };
@@ -2357,25 +2403,71 @@ function LiveChoiceCard({
 }
 
 
+function MessageIdentity({message, name, avatar}: {message: RemoteMessage; name: string; avatar?: string}) {
+  const styles = useThemedStyles(baseStyles);
+  const isUser = isRealUser(message);
+  const {timestamp, completedTimestamp, startTime, aiName} = message.payload;
+  const time = formatTime(timestamp || completedTimestamp || (startTime ? new Date(startTime).toString() : ''));
+  const model = typeof aiName === 'string' ? aiName.trim() : '';
+  return (
+    <View style={[styles.messageIdentity, isUser && styles.messageIdentityRight]}>
+      {!isUser ? <Avatar source={avatar} label={name} /> : null}
+      <View style={[styles.messageIdentityCopy, isUser && styles.messageIdentityCopyRight]}>
+        <View style={[styles.messageNameLine, isUser && styles.messageNameLineRight]}>
+          <Text style={styles.messageRole}>{name}</Text>
+          {!isUser && model ? <Text accessibilityLabel={`回复模型 ${message.uiMessageId}`} numberOfLines={1} style={styles.messageModel}>{model}</Text> : null}
+        </View>
+        {time ? <Text accessibilityLabel={isUser ? '用户消息时间' : 'AI 回复时间'} style={[styles.messageTime, isUser && styles.messageTimeRight]}>{time}</Text> : null}
+      </View>
+      {isUser ? <Avatar source={avatar} label={name} /> : null}
+    </View>
+  );
+}
+
+function WorkProcess({row, steps, children}: {row: TimelineRow; steps: RemoteMessage[]; children: React.ReactNode}) {
+  const styles = useThemedStyles(baseStyles);
+  const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
+  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!row.active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [row.active]);
+  const last = steps[steps.length - 1] || row.reasoningBridge;
+  const tools = last?.payload.toolCalls || [];
+  const tool = tools.find(item => ['choosing', 'waiting', 'executing'].includes(item.status)) || tools[tools.length - 1];
+  const elapsed = workElapsed(row.entries, Boolean(row.active), now, row.reply);
+  const status = last?.payload.status;
+  let summary = elapsed ? '工作了' : '工作过程';
+  if (row.active) {
+    const text = renderText(withoutConversationFiles(last?.payload.content)).slice(0, 320).replace(/\s+/g, ' ').trim();
+    if (tool?.status === 'choosing') summary = '等待你的选择';
+    else if (tool?.status === 'waiting') summary = `等待批准 ${tool.name}`;
+    else if (tool) summary = `调用 ${tool.name || '工具'}`;
+    else if (status === 'thinking' || (!text && last?.payload.reasoningContent)) summary = '正在思考';
+    else if (status === 'compacting') summary = '正在压缩上下文';
+    else summary = text || '正在处理';
+  } else if (status === 'cancelled') summary = '已中断';
+  else if (status === 'error') summary = '执行出错';
+  else if (steps.length === 1 && !row.reply && isCompaction(steps[0])) summary = '上下文压缩';
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityState={{expanded: open}} accessibilityLabel={`工作过程：${summary}`}
+      style={styles.stepHeader} onPress={() => {beforeLayoutChange(); setOpened(true); setOpen(value => !value);}}>
+      <AppIcon name={open ? '⌄' : '›'} size={15} color={row.active ? C.primary : C.muted} />
+      <Text numberOfLines={1} style={styles.timelineHeadline}>{summary}</Text>
+      {elapsed ? <Text numberOfLines={1} style={styles.workTime}>{elapsed}</Text> : null}
+    </Pressable>
+    {opened ? <View style={[styles.workSteps, open && row.reply && styles.workDivider, !open && styles.hiddenProcess]}>{children}</View> : null}
+  </View>;
+}
+
 const MessageCard = React.memo(function MessageCardView({
-  message,
-  desktopId,
-  conversationId,
-  request,
-  userName,
-  userAvatar,
-  assistantName,
-  assistantAvatar,
-  pendingChoices,
-  onSubmitChoice,
-  reask,
-  resend,
-  onFork,
-  onEdit,
-  onDelete,
-  writable,
-  editWritable,
-  choiceWritable,
+  message, desktopId, conversationId, request, userName, userAvatar, assistantName, assistantAvatar,
+  pendingChoices, reask, resend, onFork, onEdit, onDelete, writable, editWritable,
+  joined, process, reasoningOnly, selected, showContext, onSelect, onContext, onDismissContext, onPaste,
 }: {
   message: RemoteMessage;
   desktopId: string;
@@ -2386,81 +2478,142 @@ const MessageCard = React.memo(function MessageCardView({
   assistantName: string;
   assistantAvatar?: string;
   pendingChoices: Record<string, PendingChatChoice>;
-  onSubmitChoice: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>;
   reask?: () => void;
   resend?: () => void;
   editWritable?: boolean;
-  choiceWritable?: boolean;
   onFork: () => void;
   onEdit: () => void;
   onDelete: () => void;
   writable: boolean;
+  process: boolean;
+  joined: boolean;
+  reasoningOnly: boolean;
+  selected: boolean;
+  showContext: boolean;
+  onSelect: () => void;
+  onContext: () => void;
+  onDismissContext: () => void;
+  onPaste?: () => Promise<void>;
 }) {
   const styles = useThemedStyles(baseStyles);
-  const isUser = message.role === 'user';
+  const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
+  const [collapsed, setCollapsed] = useState(false);
+  const [compactionOpen, setCompactionOpen] = useState(false);
+  const capture = useRef<View | null>(null);
+  const exporting = useRef(false);
+  const isUser = isRealUser(message);
   const editableMessage = message.role === 'user' || message.role === 'assistant';
+  const compacted = isCompaction(message);
+  const attachment = isToolAttachment(message);
   const files = conversationFiles(message.payload.content);
   const content = renderText(withoutConversationFiles(message.payload.content));
-  // Desktop freezes the reply's model label in aiName when it creates the message.
-  // Never substitute the mutable session/composer model for historical attribution.
-  const replyModel = typeof message.payload.aiName === 'string' ? message.payload.aiName.trim() : '';
-  const displayName = isUser ? userName || '你' : assistantName || 'Assistant';
-  const timestamp = message.payload.timestamp || message.payload.completedTimestamp;
-  const formattedTimestamp = formatTime(timestamp || '');
-  const toolOnly = !isUser && !hasMessageBubble(message) && !String(message.payload.reasoningContent || '').trim() && Boolean(message.payload.toolCalls?.length);
-  const copyText = content || (message.payload.toolCalls || []).map(tool => `调用 ${tool.name || '工具'}`).join('\n');
-  return (
-    <View style={[styles.messageWrap, isUser ? styles.messageRight : styles.messageLeft, toolOnly && styles.toolOnlyWrap]}>
-      <View style={[styles.messageIdentity, isUser && styles.messageIdentityRight]}>
-        {!isUser ? <Avatar source={assistantAvatar} label={displayName} /> : null}
-        <View style={[styles.messageIdentityCopy, isUser && styles.messageIdentityCopyRight]}>
-          <View style={[styles.messageNameLine, isUser && styles.messageNameLineRight]}><Text style={styles.messageRole}>{displayName}</Text>{!isUser && replyModel ? <Text accessibilityLabel={`回复模型 ${message.uiMessageId}`} numberOfLines={1} style={styles.messageModel}>{replyModel}</Text> : null}</View>
-          {formattedTimestamp ? <Text accessibilityLabel={isUser ? '用户消息时间' : 'AI 回复时间'} style={[styles.messageTime, isUser && styles.messageTimeRight]}>{formattedTimestamp}</Text> : null}
-        </View>
-        {isUser ? <Avatar source={userAvatar} label={displayName} /> : null}
+  const hasBody = hasMessageBubble(message);
+  const copyText = () => {
+    if (reasoningOnly) return message.payload.reasoningContent;
+    const toolText = (message.payload.toolCalls || []).map(tool => [
+      `调用 ${tool.name || '工具'}`,
+      hasToolArguments(tool.arguments) ? formatToolArguments(tool.arguments) : '',
+      tool.result !== undefined ? formatToolResult(tool.result) : '',
+    ].filter(Boolean).join('\n'));
+    return [content || message.payload.summary, ...toolText, ...files.map(file => file.name)].filter(Boolean).join('\n\n');
+  };
+  const copyImage = async () => {
+    if (exporting.current) return;
+    exporting.current = true;
+    try {await copyMessageAsImage(capture);}
+    catch (cause) {Alert.alert('图片复制失败', cause instanceof Error ? cause.message : '请稍后再试。');}
+    finally {exporting.current = false;}
+  };
+  const menu: Array<{label: string; icon: string; run: () => unknown; disabled?: boolean}> = [
+    {label: '复制消息', icon: 'copy', run: () => Clipboard.setString(copyText())},
+    {label: '复制为图片', icon: 'copyImage', run: copyImage},
+    ...(onPaste ? [{label: '粘贴到输入框', icon: 'paste', run: onPaste}] : []),
+    ...(editableMessage ? [{label: '编辑消息', icon: 'edit', run: onEdit, disabled: !(editWritable ?? writable)}] : []),
+    ...(editableMessage ? [{label: 'Fork会话', icon: 'fork', run: onFork, disabled: !writable}, {label: '删除消息', icon: 'delete', run: onDelete, disabled: !writable}] : []),
+    ...(reask ? [{label: '重答', icon: 'reask', run: reask}] : []),
+    ...(resend ? [{label: '重发送', icon: 'reask', run: resend}] : []),
+  ];
+  return <View style={[styles.messageWrap, isUser ? styles.messageRight : styles.messageLeft, joined && styles.processEntry,
+      selected && styles.timelineSelected]}>
+    <Pressable onPress={onSelect} onLongPress={onContext} accessibilityRole="button" accessibilityLabel={`消息操作 ${message.uiMessageId}`}>
+      <View ref={capture} testID={hasBody && !reasoningOnly ? `message-bubble-${message.uiMessageId}` : undefined} collapsable={false} style={[styles.captureSurface, joined && styles.inlineCapture]}>
+      {!joined ? <MessageIdentity message={message} name={isUser ? userName || '你' : assistantName || 'Assistant'}
+        avatar={isUser ? userAvatar : assistantAvatar} /> : null}
+      {process && message.payload.reasoningContent ? <FoldCard title="深度思考" text={message.payload.reasoningContent} /> : null}
+      {!reasoningOnly && compacted ? <View>
+        <Pressable style={styles.stepHeader} accessibilityRole="button" accessibilityState={{expanded: compactionOpen}}
+          onPress={() => {beforeLayoutChange(); setCompactionOpen(value => !value);}}>
+          <AppIcon name={compactionOpen ? '⌄' : '›'} size={14} color={C.muted} />
+          <Text style={styles.timelineHeadline}>会话压缩</Text>
+        </Pressable>
+        {compactionOpen ? <ConversationMarkdown value={message.payload.summary || content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} /> : null}
+      </View> : null}
+      {!reasoningOnly && !compacted && (hasBody || attachment) ? <View style={joined ? styles.inlineBody : [styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble]}>
+        {collapsed ? <Text numberOfLines={3} style={styles.foldText}>{content || '附件消息'}</Text> :
+          <ConversationMarkdown value={content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} />}
+      </View> : null}
+      {!reasoningOnly && !collapsed && files.length ? <View accessibilityLabel="消息文件附件" style={styles.toolList}>{files.map((file, index) => <View key={`${index}-${file.name}`} style={styles.toolCard}><View style={styles.fileHeader}><AppIcon name="▤" size={17} color={C.primary} /><Text numberOfLines={2} selectable style={styles.toolName}>{file.name || '文件'}</Text></View></View>)}</View> : null}
+      {!reasoningOnly && message.payload.toolCalls?.length ? <View style={styles.toolList}>{message.payload.toolCalls.map(tool => <ToolCallCard key={tool.id || tool.name} tool={tool} pending={pendingChoices[tool.id]?.conversationId === conversationId} />)}</View> : null}
       </View>
-      {message.payload.reasoningContent ? <FoldCard title="思考过程" text={message.payload.reasoningContent} /> : null}
-      {hasMessageBubble(message) ? <View testID={`message-bubble-${message.uiMessageId}`} collapsable={false} style={[styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble]}><ConversationMarkdown value={content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} /></View> : null}
-      {files.length ? <View accessibilityLabel="消息文件附件" style={styles.toolList}>{files.map((file, index) => <View key={`${index}-${file.name}`} style={styles.toolCard}><View style={styles.fileHeader}><AppIcon name="▤" size={17} color={C.primary} /><Text numberOfLines={2} selectable style={styles.toolName}>{file.name || '文件'}</Text></View></View>)}</View> : null}
-
-      {message.payload.toolCalls?.length ? <View style={[styles.toolList, toolOnly && styles.toolListFullWidth]}>{message.payload.toolCalls.map(tool => <ToolCallCard key={tool.id || tool.name} tool={tool} pending={pendingChoices[tool.id]} writable={choiceWritable ?? writable} onSubmit={onSubmitChoice} />)}</View> : null}
-      <View style={[styles.messageTools, isUser && styles.messageToolsRight]}>
-        <Pressable accessibilityLabel="复制消息" onPress={() => Clipboard.setString(copyText)}><AppIcon name="copy" size={17} /></Pressable>
-        {editableMessage ? <Pressable disabled={!(editWritable ?? writable)} accessibilityLabel="编辑消息" onPress={onEdit}><AppIcon name="edit" size={17} /></Pressable> : null}
-        {editableMessage ? <Pressable disabled={!writable} accessibilityLabel="Fork会话" onPress={onFork}><AppIcon name="fork" size={17} /></Pressable> : null}
-        {editableMessage ? <Pressable disabled={!writable} accessibilityLabel="删除消息" onPress={onDelete}><AppIcon name="delete" size={17} /></Pressable> : null}
-        {reask ? <Pressable onPress={reask} accessibilityLabel="重答"><AppIcon name="reask" size={17} /></Pressable> : null}
-        {resend ? <Pressable onPress={resend} accessibilityLabel="重发送"><AppIcon name="reask" size={17} /></Pressable> : null}
-      </View>
-    </View>
-  );
-}, (previous, next) => previous.message === next.message &&
-  previous.desktopId === next.desktopId && previous.conversationId === next.conversationId &&
-  previous.request === next.request && previous.userName === next.userName && previous.userAvatar === next.userAvatar &&
-  previous.assistantName === next.assistantName && previous.assistantAvatar === next.assistantAvatar &&
-  previous.pendingChoices === next.pendingChoices && previous.writable === next.writable && previous.choiceWritable === next.choiceWritable &&
-  Boolean(previous.reask) === Boolean(next.reask) && Boolean(previous.resend) === Boolean(next.resend));
+    </Pressable>
+    {!process && (isUser || message.role === 'assistant') && (hasBody || files.length) ? <Pressable accessibilityRole="button"
+      accessibilityState={{expanded: !collapsed}} onPress={() => {beforeLayoutChange(); setCollapsed(current => !current);}}>
+      <Text style={styles.foldChevron}>{collapsed ? '展开消息' : '折叠消息'}</Text>
+    </Pressable> : null}
+    {selected && !showContext ? <View style={styles.timelineActions}>{menu.map(item => <Pressable key={item.label}
+      accessibilityRole="button" accessibilityLabel={item.label} disabled={item.disabled ?? false} hitSlop={4} style={[styles.timelineAction, item.disabled && styles.disabledContextAction]}
+      onPress={() => {Promise.resolve(item.run()).catch(() => undefined);}}><AppIcon name={item.icon} size={16} /></Pressable>)}</View> : null}
+    {showContext ? <Modal visible transparent animationType="fade" onRequestClose={onDismissContext}>
+      <Pressable style={styles.timelineOverlay} onPress={onDismissContext} accessibilityLabel="关闭消息菜单">
+        <View accessibilityViewIsModal style={styles.timelineDialog}>{menu.map(item => <Pressable key={item.label} accessibilityRole="button" disabled={item.disabled ?? false}
+          style={[styles.contextAction, item.disabled && styles.disabledContextAction]} onPress={() => {onDismissContext(); Promise.resolve(item.run()).catch(() => undefined);}}>
+          <AppIcon name={item.icon} size={17} /><Text style={styles.toolName}>{item.label}</Text>
+        </Pressable>)}</View>
+      </Pressable>
+    </Modal> : null}
+  </View>;
+}, (left, right) => left.message === right.message && left.desktopId === right.desktopId &&
+  left.conversationId === right.conversationId && left.request === right.request && left.userName === right.userName &&
+  left.userAvatar === right.userAvatar && left.assistantName === right.assistantName && left.assistantAvatar === right.assistantAvatar &&
+  left.pendingChoices === right.pendingChoices && left.writable === right.writable && left.editWritable === right.editWritable &&
+  left.joined === right.joined && left.process === right.process && left.reasoningOnly === right.reasoningOnly && left.selected === right.selected &&
+  left.showContext === right.showContext && Boolean(left.onPaste) === Boolean(right.onPaste) &&
+  Boolean(left.reask) === Boolean(right.reask) && Boolean(left.resend) === Boolean(right.resend));
 
 function FoldCard({title, text}: {title: string; text: string}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
-  return <View style={styles.foldCard}><Pressable style={styles.foldHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><Text style={styles.foldTitle}>{title}</Text><Text style={styles.foldChevron}>{open ? '收起' : '展开'}</Text></Pressable>{open ? <Text selectable style={styles.foldText}>{text}</Text> : null}</View>;
+  return <View>
+    <Pressable style={styles.stepHeader} accessibilityRole="button" accessibilityState={{expanded: open}}
+      onPress={() => {beforeLayoutChange(); setOpen(current => !current);}}>
+      <AppIcon name={open ? '⌄' : '›'} size={14} color={C.muted} />
+      <Text style={styles.timelineHeadline}>{title}</Text>
+    </Pressable>
+    {open ? <Text selectable style={styles.thoughtText}>{text}</Text> : null}
+  </View>;
 }
 
 const ToolScrollBoundary = Platform.OS === 'android'
   ? requireNativeComponent<ViewProps>('AnywhereToolScrollBoundary')
   : View;
 
-function ToolCallCard({tool, pending, writable = true, onSubmit}: {tool: RemoteMessage['payload']['toolCalls'][number]; pending?: {conversationId: string; questions: Array<{question: string; header: string; options: Array<{label: string; description: string}>}>}; writable?: boolean; onSubmit: (toolCallId: string, responses: Array<Record<string, unknown>>) => Promise<void>}) {
+function ToolCallCard({tool, pending}: {tool: RemoteMessage['payload']['toolCalls'][number]; pending?: boolean}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
-  return <View style={styles.toolCard}>
-    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} style={styles.toolHeader} onPress={() => { beforeLayoutChange(); setOpen(current => !current); }}><View style={styles.toolHeaderCopy}><AppIcon name="mcp" size={16} color={C.primary} /><Text numberOfLines={1} style={styles.toolName}>调用 {tool.name || '工具'}</Text></View><Text style={styles.toolState}>{toolStatusLabel(tool.status, tool.result !== undefined, Boolean(pending))}</Text></Pressable>
+  const status = toolStatusLabel(tool.status, tool.result !== undefined, Boolean(pending));
+  return <View>
+    <Pressable accessibilityLabel={`查看工具 ${tool.name || '工具'} 详情`} accessibilityRole="button"
+      accessibilityState={{expanded: open}} accessibilityHint={status} style={styles.stepHeader}
+      onPress={() => {beforeLayoutChange(); setOpen(current => !current);}}>
+      <AppIcon name={open ? '⌄' : '›'} size={14} color={C.muted} />
+      <AppIcon name="mcp" size={14} color={C.muted} />
+      <Text numberOfLines={1} style={styles.timelineHeadline}>调用 {tool.name || '工具'}</Text>
+      {status !== '已完成' ? <Text style={styles.toolState}>{status}</Text> : null}
+    </Pressable>
     {open ? <View style={styles.toolBody}>
-      {pending ? <LiveChoiceCard toolCallId={tool.id} pending={pending} writable={writable} onSubmit={onSubmit} />
-        : <ToolDetails tool={tool} />}
+      <ToolDetails tool={tool} />
     </View> : null}
   </View>;
 }
@@ -2981,7 +3134,6 @@ const baseStyles = StyleSheet.create({
   messageWrap: {width: '94%', maxWidth: '94%', minWidth: 0, flexGrow: 0, flexShrink: 0, gap: 7},
   messageLeft: {alignSelf: 'flex-start'},
 
-  toolOnlyWrap: {alignSelf: 'stretch', maxWidth: '100%', gap: 7},
 
   chatLatestDock: {position: 'absolute', bottom: 12, left: 0, right: 0, alignItems: 'center'},
   chatLatestButton: {flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, minHeight: 40, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line, backgroundColor: C.surface, elevation: 3},
@@ -2992,7 +3144,6 @@ const baseStyles = StyleSheet.create({
   chatNavigatorButtonActive: {backgroundColor: C.primarySoft, borderWidth: StyleSheet.hairlineWidth, borderColor: '#E6B9A7'},
 
 
-  toolListFullWidth: {alignSelf: 'stretch', width: '100%'},
 
   messageRight: {alignSelf: 'flex-end'},
   messageIdentity: {flexDirection: 'row', alignItems: 'center', gap: 8},
@@ -3008,20 +3159,16 @@ const baseStyles = StyleSheet.create({
   messageBubble: {width: '100%', minWidth: 0, flexGrow: 0, flexShrink: 0, borderRadius: 20, padding: 13, borderWidth: StyleSheet.hairlineWidth, borderColor: C.line},
   userBubble: {backgroundColor: C.user, borderTopRightRadius: 6},
   assistantBubble: {backgroundColor: C.surface, borderTopLeftRadius: 6},
-  foldCard: {borderRadius: 14, overflow: 'hidden', backgroundColor: C.surfaceMuted},
-  foldHeader: {minHeight: 35, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 11},
   foldTitle: {color: C.text, fontSize: 12, fontWeight: '600'},
   foldChevron: {color: C.primary, fontSize: 11, fontWeight: '600'},
   foldText: {paddingHorizontal: 11, paddingBottom: 11, color: C.muted, fontSize: 12, lineHeight: 18},
   toolList: {gap: 7},
   toolCard: {borderWidth: StyleSheet.hairlineWidth, borderColor: C.line, borderRadius: 15, overflow: 'hidden', backgroundColor: C.surfaceMuted},
-  toolHeader: {minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 11},
   fileHeader: {flexDirection: 'row', alignItems: 'center', minWidth: 0, flexGrow: 0, flexShrink: 0, gap: 7, padding: 11},
 
-  toolHeaderCopy: {flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 7},
   toolName: {flex: 1, color: C.text, fontSize: 12, fontWeight: '600'},
   toolState: {color: C.muted, fontSize: 10},
-  toolBody: {padding: 11, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line, backgroundColor: C.surface},
+  toolBody: {paddingVertical: 4},
   toolDetailScroll: {height: 184, flexGrow: 0, borderRadius: 10, backgroundColor: C.surfaceMuted},
   toolDetailContent: {gap: 7, padding: 9},
   toolLabel: {color: C.muted, fontSize: 10, fontWeight: '600'},
@@ -3040,8 +3187,27 @@ const baseStyles = StyleSheet.create({
   choiceOptionCopy: {flex: 1, minWidth: 0, gap: 2},
   choiceOptionLabel: {color: C.text, fontSize: 13, fontWeight: '600'},
   choiceOptionDesc: {color: C.muted, fontSize: 11, lineHeight: 16},
-  messageTools: {flexDirection: 'row', gap: 12, paddingHorizontal: 4},
-  messageToolsRight: {justifyContent: 'flex-end'},
+  captureSurface: {backgroundColor: C.background, gap: 6, width: '100%', flexGrow: 0, flexShrink: 0},
+  workProcess: {paddingVertical: 6, gap: 3},
+  timelineHeader: {minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  stepHeader: {minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 5},
+  timelineHeadline: {flexShrink: 1, color: C.muted, fontSize: 13, lineHeight: 20},
+  workTime: {color: C.muted, fontSize: 13, fontVariant: ['tabular-nums']},
+  workSteps: {paddingLeft: 10, gap: 3, paddingBottom: 6},
+  workDivider: {borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line, marginBottom: 6},
+  thoughtText: {borderLeftWidth: 2, borderLeftColor: C.line, marginLeft: 5, marginVertical: 5, paddingLeft: 11, fontSize: 13, lineHeight: 21, color: C.muted},
+  hiddenProcess: {display: 'none'},
+  processEntry: {width: '100%', maxWidth: '100%', paddingVertical: 2},
+  inlineCapture: {backgroundColor: C.surface, gap: 3},
+  inlineBody: {width: '100%', minWidth: 0, paddingVertical: 3},
+  timelineSelected: {outlineWidth: 1, outlineColor: C.primary, outlineStyle: 'dashed', outlineOffset: 2, borderRadius: 8, zIndex: 5},
+  timelineActions: {position: 'absolute', top: 6, right: -10, zIndex: 3, padding: 3, borderRadius: 12, backgroundColor: C.surface, borderColor: C.line, borderWidth: 1},
+  timelineAction: {height: 30, width: 30, alignItems: 'center', justifyContent: 'center'},
+  timelineOverlay: {flex: 1, justifyContent: 'center', padding: 20, backgroundColor: 'rgba(0,0,0,0.34)'},
+  timelineDialog: {maxHeight: '85%', borderRadius: 18, backgroundColor: C.surface, padding: 12},
+  disabledContextAction: {opacity: 0.35},
+  contextAction: {paddingHorizontal: 10, minHeight: 42, flexDirection: 'row', gap: 10, alignItems: 'center'},
+  choiceRecall: {padding: 8, alignSelf: 'center'},
   messageTool: {fontSize: 12, color: C.muted},
   composer: {
     margin: 10,

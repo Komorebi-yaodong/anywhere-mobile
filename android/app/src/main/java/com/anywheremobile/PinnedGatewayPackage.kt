@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class PinnedGatewayPackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-    listOf(PinnedGatewayModule(reactContext), MediaCaptureModule(reactContext))
+    listOf(PinnedGatewayModule(reactContext), MediaCaptureModule(reactContext), MessageImageModule(reactContext))
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
     emptyList()
