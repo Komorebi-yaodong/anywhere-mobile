@@ -78,7 +78,6 @@ import {KeyboardDock} from './KeyboardDock';
 import {ConversationMessageList, MessageLayoutInteractionContext, MessageNestedScrollContext, type ConversationMessageListHandle} from './ConversationMessageList';
 
 import {buildTurnRows, isCompaction, isRealUser, isToolAttachment, projectTimeline, workElapsed, type TimelineRow} from './conversationTimeline';
-import {copyMessageAsImage} from '../native/MessageImage';
 import {ConversationLoading} from './ConversationLoading';
 import {useConversationReadingTail, type ConversationTail, type PendingChatChoice} from './useConversationReadingTail';
 
@@ -1024,6 +1023,7 @@ export function WorkspaceShell({
 
   const closeOpenedSession = (item: OpenedConversationSession) => {
     if (!connected) return;
+    Vibration.vibrate(30);
     const title = item.title || '未命名会话';
     Alert.alert(
       `关闭“${title}”？`,
@@ -1928,7 +1928,7 @@ const ChatPage = React.forwardRef<
             <AppIcon name="bottom" size={15} color={C.primary} />
           </Pressable>
         </View> : null}
-        {navigatorVisible ? <View pointerEvents="box-none" accessibilityLabel="消息导航居中区域" style={styles.chatNavigatorDock}>
+        {navigatorVisible && !selectedRow && !contextRow ? <View pointerEvents="box-none" accessibilityLabel="消息导航居中区域" style={styles.chatNavigatorDock}>
         <View style={styles.chatNavigator}>
           <Pressable accessibilityLabel="跳到顶部" style={styles.chatNavigatorButton} onPress={() => navigate('top')}><AppIcon name="top" size={17} color={C.primary} /></Pressable>
           <Pressable accessibilityLabel="上一条消息" style={styles.chatNavigatorButton} onPress={() => navigate('previous')}><AppIcon name="↑" size={17} color={C.primary} /></Pressable>
@@ -2489,10 +2489,7 @@ const MessageCard = React.memo(function MessageCardView({
 }) {
   const styles = useThemedStyles(baseStyles);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
-  const [collapsed, setCollapsed] = useState(false);
   const [compactionOpen, setCompactionOpen] = useState(false);
-  const capture = useRef<View | null>(null);
-  const exporting = useRef(false);
   const isUser = isRealUser(message);
   const editableMessage = message.role === 'user' || message.role === 'assistant';
   const compacted = isCompaction(message);
@@ -2509,25 +2506,22 @@ const MessageCard = React.memo(function MessageCardView({
     ].filter(Boolean).join('\n'));
     return [content || message.payload.summary, ...toolText, ...files.map(file => file.name)].filter(Boolean).join('\n\n');
   };
-  const copyImage = async () => {
-    if (exporting.current) return;
-    exporting.current = true;
-    try {await copyMessageAsImage(capture);}
-    catch (cause) {Alert.alert('图片复制失败', cause instanceof Error ? cause.message : '请稍后再试。');}
-    finally {exporting.current = false;}
-  };
   const menu: Array<{label: string; icon: string; run: () => unknown; disabled?: boolean}> = [
     {label: '复制消息', icon: 'copy', run: () => Clipboard.setString(copyText())},
-    {label: '复制为图片', icon: 'copyImage', run: copyImage},
     ...(editableMessage ? [{label: '编辑消息', icon: 'edit', run: onEdit, disabled: !(editWritable ?? writable)}] : []),
     ...(editableMessage ? [{label: 'Fork会话', icon: 'fork', run: onFork, disabled: !writable}, {label: '删除消息', icon: 'delete', run: onDelete, disabled: !writable}] : []),
     ...(reask ? [{label: '重答', icon: 'reask', run: reask}] : []),
     ...(resend ? [{label: '重发送', icon: 'reask', run: resend}] : []),
   ];
+  const runMenuAction = (item: {run: () => unknown; disabled?: boolean}) => {
+    if (item.disabled) return;
+    Vibration.vibrate(30);
+    Promise.resolve(item.run()).catch(() => undefined);
+  };
   return <View style={[styles.messageWrap, isUser ? styles.messageRight : styles.messageLeft, joined && styles.processEntry,
       selected && styles.timelineSelected]}>
     <Pressable onPress={onSelect} onLongPress={onContext} accessibilityRole="button" accessibilityLabel={`消息操作 ${message.uiMessageId}`}>
-      <View ref={capture} testID={hasBody && !reasoningOnly ? `message-bubble-${message.uiMessageId}` : undefined} collapsable={false} style={[styles.captureSurface, joined && styles.inlineCapture]}>
+      <View testID={hasBody && !reasoningOnly ? `message-bubble-${message.uiMessageId}` : undefined} collapsable={false} style={[styles.captureSurface, joined && styles.inlineCapture]}>
       {!joined ? <MessageIdentity message={message} name={isUser ? userName || '你' : assistantName || 'Assistant'}
         avatar={isUser ? userAvatar : assistantAvatar} /> : null}
       {process && message.payload.reasoningContent ? <FoldCard title="深度思考" text={message.payload.reasoningContent} /> : null}
@@ -2540,24 +2534,19 @@ const MessageCard = React.memo(function MessageCardView({
         {compactionOpen ? <ConversationMarkdown value={message.payload.summary || content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} /> : null}
       </View> : null}
       {!reasoningOnly && !compacted && (hasBody || attachment) ? <View style={joined ? styles.inlineBody : [styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble]}>
-        {collapsed ? <Text numberOfLines={3} style={styles.foldText}>{content || '附件消息'}</Text> :
-          <ConversationMarkdown value={content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} />}
+        <ConversationMarkdown value={content} desktopId={desktopId} conversationId={conversationId} request={request} color={C.text} />
       </View> : null}
-      {!reasoningOnly && !collapsed && files.length ? <View accessibilityLabel="消息文件附件" style={styles.toolList}>{files.map((file, index) => <View key={`${index}-${file.name}`} style={styles.toolCard}><View style={styles.fileHeader}><AppIcon name="▤" size={17} color={C.primary} /><Text numberOfLines={2} selectable style={styles.toolName}>{file.name || '文件'}</Text></View></View>)}</View> : null}
+      {!reasoningOnly && files.length ? <View accessibilityLabel="消息文件附件" style={styles.toolList}>{files.map((file, index) => <View key={`${index}-${file.name}`} style={styles.toolCard}><View style={styles.fileHeader}><AppIcon name="▤" size={17} color={C.primary} /><Text numberOfLines={2} selectable style={styles.toolName}>{file.name || '文件'}</Text></View></View>)}</View> : null}
       {!reasoningOnly && message.payload.toolCalls?.length ? <View style={styles.toolList}>{message.payload.toolCalls.map(tool => <ToolCallCard key={tool.id || tool.name} tool={tool} pending={pendingChoices[tool.id]?.conversationId === conversationId} />)}</View> : null}
       </View>
     </Pressable>
-    {!process && (isUser || message.role === 'assistant') && (hasBody || files.length) ? <Pressable accessibilityRole="button"
-      accessibilityState={{expanded: !collapsed}} onPress={() => {beforeLayoutChange(); setCollapsed(current => !current);}}>
-      <Text style={styles.foldChevron}>{collapsed ? '展开消息' : '折叠消息'}</Text>
-    </Pressable> : null}
     {selected && !showContext ? <View style={styles.timelineActions}>{menu.map(item => <Pressable key={item.label}
       accessibilityRole="button" accessibilityLabel={item.label} disabled={item.disabled ?? false} hitSlop={4} style={[styles.timelineAction, item.disabled && styles.disabledContextAction]}
-      onPress={() => {Promise.resolve(item.run()).catch(() => undefined);}}><AppIcon name={item.icon} size={16} /></Pressable>)}</View> : null}
+      onPress={() => runMenuAction(item)}><AppIcon name={item.icon} size={16} /></Pressable>)}</View> : null}
     {showContext ? <Modal visible transparent animationType="fade" onRequestClose={onDismissContext}>
       <Pressable style={styles.timelineOverlay} onPress={onDismissContext} accessibilityLabel="关闭消息菜单">
         <View accessibilityViewIsModal style={styles.timelineDialog}>{menu.map(item => <Pressable key={item.label} accessibilityRole="button" disabled={item.disabled ?? false}
-          style={[styles.contextAction, item.disabled && styles.disabledContextAction]} onPress={() => {onDismissContext(); Promise.resolve(item.run()).catch(() => undefined);}}>
+          style={[styles.contextAction, item.disabled && styles.disabledContextAction]} onPress={() => {onDismissContext(); runMenuAction(item);}}>
           <AppIcon name={item.icon} size={17} /><Text style={styles.toolName}>{item.label}</Text>
         </Pressable>)}</View>
       </Pressable>
@@ -3152,8 +3141,6 @@ const baseStyles = StyleSheet.create({
   userBubble: {backgroundColor: C.user, borderTopRightRadius: 6},
   assistantBubble: {backgroundColor: C.surface, borderTopLeftRadius: 6},
   foldTitle: {color: C.text, fontSize: 12, fontWeight: '600'},
-  foldChevron: {color: C.primary, fontSize: 11, fontWeight: '600'},
-  foldText: {paddingHorizontal: 11, paddingBottom: 11, color: C.muted, fontSize: 12, lineHeight: 18},
   toolList: {gap: 7},
   toolCard: {borderWidth: StyleSheet.hairlineWidth, borderColor: C.line, borderRadius: 15, overflow: 'hidden', backgroundColor: C.surfaceMuted},
   fileHeader: {flexDirection: 'row', alignItems: 'center', minWidth: 0, flexGrow: 0, flexShrink: 0, gap: 7, padding: 11},

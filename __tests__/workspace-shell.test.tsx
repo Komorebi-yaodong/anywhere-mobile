@@ -877,7 +877,7 @@ test('keeps trigger-ratio edit drafts and validates only when saving, and labels
   await act(async () => root.unmount());
 });
 
-test('work message long press forks its original ID and normal messages fold to three lines', async () => {
+test('work message long press forks its original ID and normal messages have no fold button', async () => {
  openConfigSession();
  const props = workspaceProps();
  const payload = {content: '', reasoningContent: '', timestamp: '', completedTimestamp: '', toolCalls: []};
@@ -896,8 +896,8 @@ test('work message long press forks its original ID and normal messages fold to 
   await act(async () => {root = TestRenderer.create(<WorkspaceShell {...props} />);});
   await enterFixtureChat(root);
   expect(root.root.findAllByType(Text).some(node => node.props.children === 'checking file')).toBe(false);
-  await act(async () => button(root, '折叠消息').props.onPress());
-  expect(root.root.findAllByType(Text).find(node => node.props.children === 'text before work')?.props.numberOfLines).toBe(3);
+  expect(root.root.findAll(node => node.props.accessibilityLabel === '折叠消息')).toHaveLength(0);
+  expect(JSON.stringify(root.toJSON())).toContain('text before work');
   await openWork(root);
   const original = root.root.findAll(node => node.props.accessibilityLabel === '消息操作 original-process-id' &&
     typeof node.props.onLongPress === 'function')[0];
@@ -959,6 +959,7 @@ test('renders tool arguments and MCP text blocks as friendly fields instead of r
 
 test('vibrates when opened-session handoff and takeover buttons are pressed', async () => {
   const vibrate = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => undefined);
+  vibrate.mockClear();
   openConfigSession();
   let root!: TestRenderer.ReactTestRenderer;
   try {
@@ -969,6 +970,33 @@ test('vibrates when opened-session handoff and takeover buttons are pressed', as
     await act(async () => root.update(<WorkspaceShell {...workspaceProps()} />));
     await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '接管' && typeof node.props.onPress === 'function')[0].props.onPress());
     expect(vibrate).toHaveBeenCalledTimes(2);
+    mockOpenedSessions = [{conversationId: 'conversation-shell-fixture', title: 'Config Fixture', busy: false, controlledByThisDevice: true, mobileControlled: false}];
+    await act(async () => {root.update(<WorkspaceShell {...workspaceProps()} />);});
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+    await act(async () => root.root.findAll(node => node.props.accessibilityLabel === '关闭会话' && typeof node.props.onPress === 'function')[0].props.onPress());
+    expect(vibrate).toHaveBeenCalledTimes(3);
+    alert.mockRestore();
+  } finally {vibrate.mockRestore(); if (root) await act(async () => root.unmount());}
+});
+
+test('message actions vibrate and hide navigation while a message is selected', async () => {
+  const vibrate = jest.spyOn(Vibration, 'vibrate').mockImplementation(() => undefined);
+  vibrate.mockClear();
+  openConfigSession();
+  mockWorkspaceMessages = [{messageId: 'vibrate-message', uiMessageId: 'vibrate-message', role: 'assistant', order: 1,
+    payload: {content: 'action vibration fixture', reasoningContent: '', toolCalls: [], timestamp: '', completedTimestamp: ''}}];
+  let root!: TestRenderer.ReactTestRenderer;
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...workspaceProps()} />);});
+    await enterFixtureChat(root);
+    await scrollFixtureChat(root);
+    expect(root.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === '消息导航居中区域')).toHaveLength(1);
+    await selectMessage(root, 'vibrate-message');
+    expect(root.root.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === '消息导航居中区域')).toHaveLength(0);
+    const copy = root.root.findAll(node => node.props.accessibilityLabel === '复制消息' && typeof node.props.onPress === 'function')[0];
+    expect(copy).toBeDefined();
+    await act(async () => copy.props.onPress());
+    expect(vibrate).toHaveBeenCalledTimes(1);
   } finally {vibrate.mockRestore(); if (root) await act(async () => root.unmount());}
 });
 
