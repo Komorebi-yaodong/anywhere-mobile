@@ -1909,7 +1909,7 @@ const ChatPage = React.forwardRef<
             const steps = row.reply ? row.entries.slice(0, -1) : row.entries;
             const identity = row.entries.find(item => item.role === 'assistant') || row.entries[0];
             return (
-              <View style={[styles.messageWrap, styles.messageLeft]}>
+              <View style={[styles.messageWrap, styles.messageLeft, styles.workRow]}>
                 <MessageIdentity message={identity} name={assistantName || 'Assistant'} avatar={assistantAvatar} />
                 <View style={[styles.messageBubble, styles.assistantBubble, styles.workProcess]} testID={`turn-${row.uiMessageId}`}>
                   <WorkProcess row={row} steps={steps}>
@@ -3122,7 +3122,8 @@ const baseStyles = StyleSheet.create({
   chatViewport: {flex: 1, minHeight: 0, position: 'relative'},
   chatMessages: {flex: 1, minHeight: 0},
   messageList: {padding: 16, paddingBottom: 14, gap: 16},
-  messageWrap: {minWidth: 260, maxWidth: '94%', flexGrow: 0, flexShrink: 0, gap: 7},
+  messageWrap: {minWidth: 260, maxWidth: '98%', flexGrow: 0, flexShrink: 0, gap: 7},
+  workRow: {width: '98%', maxWidth: '98%'},
   messageLeft: {alignSelf: 'flex-start'},
 
 
@@ -3179,7 +3180,7 @@ const baseStyles = StyleSheet.create({
   choiceOptionLabel: {color: C.text, fontSize: 13, fontWeight: '600'},
   choiceOptionDesc: {color: C.muted, fontSize: 11, lineHeight: 16},
   captureSurface: {backgroundColor: C.background, gap: 6, maxWidth: '100%', flexGrow: 0, flexShrink: 0},
-  workProcess: {paddingVertical: 6, gap: 3},
+  workProcess: {width: '100%', maxWidth: '100%', paddingVertical: 6, gap: 3},
   timelineHeader: {minHeight: 42, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   stepHeader: {minHeight: 34, flexDirection: 'row', alignItems: 'center', gap: 5},
   timelineHeadline: {flexShrink: 1, color: C.muted, fontSize: 13, lineHeight: 20},
@@ -3188,9 +3189,9 @@ const baseStyles = StyleSheet.create({
   workDivider: {borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line, marginBottom: 6},
   thoughtText: {borderLeftWidth: 2, borderLeftColor: C.line, marginLeft: 5, marginVertical: 5, paddingLeft: 11, fontSize: 13, lineHeight: 21, color: C.muted},
   hiddenProcess: {display: 'none'},
-  processEntry: {maxWidth: '100%', paddingVertical: 2},
-  inlineCapture: {backgroundColor: C.surface, gap: 3},
-  inlineBody: {maxWidth: '100%', minWidth: 0, paddingVertical: 3},
+  processEntry: {width: '100%', maxWidth: '100%', paddingVertical: 2},
+  inlineCapture: {width: '100%', maxWidth: '100%', backgroundColor: C.surface, gap: 3},
+  inlineBody: {width: '100%', maxWidth: '100%', minWidth: 0, paddingVertical: 3},
   timelineSelected: {outlineWidth: 1, outlineColor: C.primary, outlineStyle: 'dashed', outlineOffset: 2, borderRadius: 8, zIndex: 5},
   timelineActions: {position: 'absolute', top: 6, right: -10, zIndex: 3, padding: 3, borderRadius: 12, backgroundColor: C.surface, borderColor: C.line, borderWidth: 1},
   timelineAction: {height: 30, width: 30, alignItems: 'center', justifyContent: 'center'},
