@@ -1,6 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import TestRenderer, {act} from 'react-test-renderer';
-import {Pressable, ScrollView, Text} from 'react-native';
+import {Platform, Pressable, ScrollView, Text} from 'react-native';
 import {ConversationMessageList, MessageLayoutInteractionContext, type ConversationMessageListHandle} from '../src/components/ConversationMessageList';
 import type {RemoteMessage} from '../src/remote/api';
 import {useConversationReadingTail} from '../src/components/useConversationReadingTail';
@@ -274,6 +274,26 @@ test('a reader who scrolled up keeps their anchor when content below it changes'
   await flushFrames();
   expect(mockScrollTo).toHaveBeenLastCalledWith({y: 770, animated: false});
   await act(async () => f.root.unmount());
+});
+
+test('Android applies a reading anchor in the content-size layout turn without a deferred frame', async () => {
+  const original = Platform.OS;
+  Object.defineProperty(Platform, 'OS', {value: 'android', configurable: true});
+  try {
+    const f = await fixture(12);
+    await flushFrames();
+    await act(async () => {
+      f.outer().props.onScrollBeginDrag();
+      f.outer().props.onScroll({nativeEvent: {contentOffset: {y: 500}, layoutMeasurement: {height: 500}, contentSize: {height: 1200}}});
+      f.outer().props.onScrollEndDrag();
+    });
+    mockScrollTo.mockClear();
+    await act(async () => f.outer().props.onContentSizeChange(320, 1470));
+    expect(mockScrollTo).toHaveBeenLastCalledWith({y: 770, animated: false});
+    await act(async () => f.root.unmount());
+  } finally {
+    Object.defineProperty(Platform, 'OS', {value: original, configurable: true});
+  }
 });
 
 test('at native offset 500, tail growth/shrink/regrowth needs no anchor correction until intentional latest', async () => {

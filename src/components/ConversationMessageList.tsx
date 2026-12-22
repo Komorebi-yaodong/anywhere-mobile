@@ -99,20 +99,30 @@ function ConversationMessageListView<Row extends {uiMessageId: string}>({message
     anchor.current = visible && layout ? {id: visible.uiMessageId, displacement: layout.y - offset} : undefined;
   }, []);
 
-  const restoreAnchor = useCallback(() => {
-    if (scroll.pinned || geometry.current.interacting || !anchor.current || anchorFrame.current !== undefined) return;
+  const applyAnchor = useCallback(() => {
+    const saved = anchor.current;
+    const layout = saved && layouts.current.get(saved.id);
+    if (!saved || !layout || scroll.pinned || geometry.current.interacting) return;
+    const offset = fromOppositeEdge(layout.y - saved.displacement, geometry.current.height, geometry.current.viewport);
+    if (Math.abs(offset - geometry.current.offset) > 1) {
+      geometry.current.offset = offset;
+      host.current?.scrollTo({y: offset, animated: false});
+    }
+  }, [scroll]);
+
+  const restoreAnchor = useCallback((immediate = false) => {
+    if (scroll.pinned || geometry.current.interacting || !anchor.current) return;
+    if (immediate) {
+      cancelAnchorFrame();
+      applyAnchor();
+      return;
+    }
+    if (anchorFrame.current !== undefined) return;
     anchorFrame.current = requestAnimationFrame(() => {
       anchorFrame.current = undefined;
-      const saved = anchor.current;
-      const layout = saved && layouts.current.get(saved.id);
-      if (!saved || !layout || scroll.pinned || geometry.current.interacting) return;
-      const offset = fromOppositeEdge(layout.y - saved.displacement, geometry.current.height, geometry.current.viewport);
-      if (Math.abs(offset - geometry.current.offset) > 1) {
-        geometry.current.offset = offset;
-        host.current?.scrollTo({y: offset, animated: false});
-      }
+      applyAnchor();
     });
-  }, [scroll]);
+  }, [applyAnchor, cancelAnchorFrame, scroll]);
 
   const beforeLayoutChange = useCallback(() => {
     cancelAnchorFrame();
@@ -228,7 +238,9 @@ function ConversationMessageListView<Row extends {uiMessageId: string}>({message
       onContentSizeChange={(_width, height) => {
         geometry.current.height = height;
         scroll.onContentSize(height);
-        restoreAnchor();
+        // Apply the new native offset in the same layout turn on Android; a
+        // deferred frame lets the inverted list paint at the old offset once.
+        restoreAnchor(Platform.OS === 'android');
       }}
       onLayout={event => {
         const height = event.nativeEvent.layout.height;
@@ -245,7 +257,7 @@ function ConversationMessageListView<Row extends {uiMessageId: string}>({message
         onLayout={event => {
           const {y, height} = event.nativeEvent.layout;
           layouts.current.set(message.uiMessageId, {y, height});
-          restoreAnchor();
+          if (Platform.OS !== 'android') restoreAnchor();
         }}
       >{renderMessage(message)}</View>)}
       {footer}
