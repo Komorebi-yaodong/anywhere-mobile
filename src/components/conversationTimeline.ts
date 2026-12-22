@@ -20,6 +20,7 @@ export type TimelineRow = {
   kind: 'work' | 'message';
   entries: RemoteMessage[];
   active?: boolean;
+  replyActive?: boolean;
   reasoningBridge?: RemoteMessage;
   reply?: RemoteMessage;
 };
@@ -53,13 +54,16 @@ export function projectTimeline(messages: RemoteMessage[], hasText: (m: RemoteMe
       ? segment.some(item => item.uiMessageId === streamingId)
       : /thinking|streaming|waiting-output|tool_call/.test(last.payload.status || '') &&
         !last.payload.endTime && !last.payload.completedTimestamp);
-    const final = !active && eligibleFinal(last, hasText) &&
-      (last.payload.answerStage === 'final' || !last.payload.answerStage) ? last : undefined;
+    const activeStreamingBody = active && last.role === 'assistant' && !isCompaction(last) && hasText(last) &&
+      !last.payload.toolCalls?.length && !/abort|interrupt|cancel|stop|fail|error/i.test(last.payload.status || '') &&
+      !['preparing', 'requesting', 'compacting', 'retrying'].includes(last.payload.status || '');
+    const final = activeStreamingBody ? last : (!active && eligibleFinal(last, hasText) &&
+      (last.payload.answerStage === 'final' || !last.payload.answerStage) ? last : undefined);
     const entries = final ? segment.slice(0, -1) : segment;
     const reasoningBridge = final?.payload.reasoningContent ? final : undefined;
     if (entries.length || reasoningBridge) rows.push({uiMessageId: entries[0]?.uiMessageId || `work-reasoning:${final?.uiMessageId}`, kind: 'work', entries, reasoningBridge,
       active});
-    if (final) rows.push({uiMessageId: final.uiMessageId, kind: 'message', entries: [final]});
+    if (final) rows.push({uiMessageId: final.uiMessageId, kind: 'message', entries: [final], ...(activeStreamingBody ? {active: true} : {})});
     segment = [];
   };
   for (const message of messages) {
@@ -83,7 +87,7 @@ export function buildTurnRows(rows: TimelineRow[]): TimelineRow[] {
     const previous = turns[turns.length - 1];
     const reply = row.entries[0];
     if (previous?.kind === 'work' && !previous.reply && row.kind === 'message' && reply.role === 'assistant') {
-      turns[turns.length - 1] = {...previous, reply, entries: [...previous.entries, reply]};
+      turns[turns.length - 1] = {...previous, reply, entries: [...previous.entries, reply], ...(row.active ? {replyActive: true} : {})};
     } else {
       turns.push(row);
     }

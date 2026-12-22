@@ -91,7 +91,10 @@ test('Desktop SQLite and structured wire history drive the Mobile grouping witho
     const historical = {...lookup['ui-first-work'], payload: {...lookup['ui-first-work'].payload, startTime: undefined, endTime: undefined, timestamp: '', completedTimestamp: ''}}
     assert.equal(workElapsed([historical], false, t0 + 60000), '')
     const last = lookup['ui-last-final']
-    assert.equal(projectTimeline(decoded, hasText, last.uiMessageId, true).at(-1)?.kind, 'work', 'streaming content is not an early final')
+    assert.equal(projectTimeline(decoded, hasText, last.uiMessageId, true).at(-1)?.kind, 'message', 'streaming content stays in the body')
+    const withTool = decoded.map(message => message.uiMessageId === last.uiMessageId
+      ? {...message, payload: {...message.payload, toolCalls: [{id: 'stream-tool', name: 'inspect', status: 'executing'}]}} : message)
+    assert.equal(projectTimeline(withTool, hasText, last.uiMessageId, true).at(-1)?.kind, 'work', 'a tool call moves streaming content into work')
   } finally {
     await fs.rm(dirPath, {recursive: true, force: true})
   }

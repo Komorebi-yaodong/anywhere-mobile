@@ -36,15 +36,16 @@ test('places original interruption between process segments without inventing a 
   ];
   const rows = projectTimeline(original, hasText, 'after', true);
   expect(rows.map(row => [row.kind, row.uiMessageId])).toEqual([
-    ['message', 'old-final'], ['message', 'user'], ['work', 'before'], ['message', 'interrupt'], ['work', 'after'],
+    ['message', 'old-final'], ['message', 'user'], ['work', 'before'], ['message', 'interrupt'], ['message', 'after'],
   ]);
   expect(rows[2].active).toBe(false);
   expect(rows[4].active).toBe(true);
 });
 
-test('an in-progress assistant with no tools stays in work until it settles', () => {
-  const assistant = item('stream', 'assistant', {content: 'streaming'});
-  expect(projectTimeline([assistant], hasText, 'stream', true)[0].kind).toBe('work');
+test('in-progress assistant text stays in the body until a tool call arrives', () => {
+  const assistant = item('stream', 'assistant', {content: 'streaming', answerStage: 'process'});
+  expect(projectTimeline([assistant], hasText, 'stream', true)[0].kind).toBe('message');
+  expect(projectTimeline([{...assistant, payload: {...assistant.payload, toolCalls: [call]}}], hasText, 'stream', true)[0].kind).toBe('work');
   expect(projectTimeline([{...assistant, payload: {...assistant.payload, answerStage: 'final'}}], hasText, '', false)[0].kind).toBe('message');
 });
 

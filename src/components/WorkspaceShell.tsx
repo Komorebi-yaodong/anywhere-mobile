@@ -1867,7 +1867,7 @@ const ChatPage = React.forwardRef<
           }
           footer={shownPreview || (shownLoading && !timeline.some(row => row.active)) ? <View>
             {shownPreview ? <View accessibilityLabel="待确认发送预览" style={styles.queueItem}><Text style={styles.queueText}>{shownPreview}</Text></View> : null}
-            {shownLoading && !timeline.some(row => row.active) ? <ConversationLoading /> : null}
+            {shownLoading && !timeline.some(row => row.active || row.replyActive) ? <ConversationLoading /> : null}
           </View> : null}
           renderMessage={row => {
             const renderEntry = (item: RemoteMessage, process: boolean, reasoningOnly = false) => {
