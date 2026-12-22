@@ -2443,7 +2443,8 @@ function WorkProcess({row, steps, children}: {row: TimelineRow; steps: RemoteMes
     else if (status === 'thinking' || (!text && last?.payload.reasoningContent)) summary = '正在思考';
     else if (status === 'compacting') summary = '正在压缩上下文';
     else summary = text || '正在处理';
-  } else if (status === 'cancelled') summary = '已中断';
+  } else if (elapsed) summary = '工作了';
+  else if (status === 'cancelled') summary = '已中断';
   else if (status === 'error') summary = '执行出错';
   else if (steps.length === 1 && !row.reply && isCompaction(steps[0])) summary = '上下文压缩';
   return <View>
@@ -2560,23 +2561,42 @@ const MessageCard = React.memo(function MessageCardView({
   left.showContext === right.showContext &&
   Boolean(left.reask) === Boolean(right.reask) && Boolean(left.resend) === Boolean(right.resend));
 
+const ToolScrollBoundary = Platform.OS === 'android'
+  ? requireNativeComponent<ViewProps>('AnywhereToolScrollBoundary')
+  : View;
+
 function FoldCard({title, text}: {title: string; text: string}) {
   const styles = useThemedStyles(baseStyles);
   const [open, setOpen] = useState(false);
   const beforeLayoutChange = React.useContext(MessageLayoutInteractionContext);
+  const nestedScroll = React.useContext(MessageNestedScrollContext);
+  const nestedActive = React.useRef(false);
+  const beginNestedScroll = () => {
+    if (nestedActive.current) return;
+    nestedActive.current = true;
+    nestedScroll.begin();
+  };
+  const endNestedScroll = () => {
+    if (!nestedActive.current) return;
+    nestedActive.current = false;
+    nestedScroll.end();
+  };
+  useEffect(() => () => {if (nestedActive.current) nestedScroll.end();}, [nestedScroll]);
   return <View>
     <Pressable style={styles.stepHeader} accessibilityRole="button" accessibilityState={{expanded: open}}
       onPress={() => {beforeLayoutChange(); setOpen(current => !current);}}>
       <AppIcon name={open ? '⌄' : '›'} size={14} color={C.muted} />
       <Text style={styles.timelineHeadline}>{title}</Text>
     </Pressable>
-    {open ? <Text selectable style={styles.thoughtText}>{text}</Text> : null}
+    {open ? <ToolScrollBoundary collapsable={false} style={styles.thoughtScroll}>
+      <ScrollView nestedScrollEnabled={false} scrollsChildToFocus={false} overScrollMode="never" bounces={false}
+        showsVerticalScrollIndicator onTouchStart={beginNestedScroll} onTouchEnd={endNestedScroll} onTouchCancel={endNestedScroll}
+        style={styles.thoughtScroll}>
+        <Text selectable style={styles.thoughtText}>{text}</Text>
+      </ScrollView>
+    </ToolScrollBoundary> : null}
   </View>;
 }
-
-const ToolScrollBoundary = Platform.OS === 'android'
-  ? requireNativeComponent<ViewProps>('AnywhereToolScrollBoundary')
-  : View;
 
 function ToolCallCard({tool, pending}: {tool: RemoteMessage['payload']['toolCalls'][number]; pending?: boolean}) {
   const styles = useThemedStyles(baseStyles);
@@ -3174,7 +3194,8 @@ const baseStyles = StyleSheet.create({
   workTime: {color: C.muted, fontSize: 13, fontVariant: ['tabular-nums']},
   workSteps: {paddingLeft: 10, gap: 3, paddingBottom: 6},
   workDivider: {borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: C.line, marginBottom: 6},
-  thoughtText: {borderLeftWidth: 2, borderLeftColor: C.line, marginLeft: 5, marginVertical: 5, paddingLeft: 11, fontSize: 13, lineHeight: 21, color: C.muted},
+  thoughtScroll: {maxHeight: 180, marginLeft: 5, marginVertical: 5, borderLeftWidth: 2, borderLeftColor: C.line, flexGrow: 0},
+  thoughtText: {paddingHorizontal: 11, fontSize: 13, lineHeight: 21, color: C.muted},
   hiddenProcess: {display: 'none'},
   processEntry: {width: '100%', maxWidth: '100%', paddingVertical: 2},
   inlineCapture: {width: '100%', maxWidth: '100%', backgroundColor: C.surface, gap: 3},
