@@ -202,6 +202,63 @@ describe('Desktop reconnect lifecycle', () => {
   });
 
 
+  it('reconnects only after three consecutive foreground ping timeouts on the same client', async () => {
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<Harness />);});
+    const tick = async () => {await act(async () => {jest.advanceTimersByTime(20_000);});};
+    const timeout = Object.assign(new Error('timeout'), {code: 'remote_request_timeout'});
+    mockProbe.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout);
+    await tick(); await tick();
+    expect(mockClients).toHaveLength(1);
+    await tick(); // Successful response resets the streak.
+    mockProbe.mockRejectedValue(timeout);
+    await tick(); await tick();
+    expect(mockClients).toHaveLength(1);
+    await tick();
+    expect(mockClients).toHaveLength(2);
+    expect(latest.desktops[0].status).toBe('在线');
+    await tick();
+    expect(mockClients).toHaveLength(2);
+    await act(async () => root.unmount());
+  });
+
+  it('ignores a third timeout from a replaced connection and does not overlap probes', async () => {
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<Harness />);});
+    const tick = async () => {await act(async () => {jest.advanceTimersByTime(20_000);});};
+    const timeout = Object.assign(new Error('timeout'), {code: 'remote_request_timeout'});
+    let reject!: (cause: Error) => void;
+    mockProbe.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout)
+      .mockImplementationOnce(() => new Promise<{}>((_, fail) => {reject = fail;}));
+    await tick(); await tick(); await tick(); await tick();
+    expect(mockProbe).toHaveBeenCalledTimes(3);
+    await act(async () => {await latest.reconnect(mockDesktop.id);});
+    await act(async () => {reject(timeout);});
+    expect(mockClients).toHaveLength(2);
+    expect(latest.desktops[0].status).toBe('在线');
+    await act(async () => root.unmount());
+  });
+
+  it('rechecks upload pressure before reconnecting and ignores background timeouts', async () => {
+    let root!: TestRenderer.ReactTestRenderer;
+    await act(async () => {root = TestRenderer.create(<Harness />);});
+    const tick = async () => {await act(async () => {jest.advanceTimersByTime(20_000);});};
+    mockProbe.mockRejectedValue({code:'remote_request_timeout'});
+    await act(async () => {mockAppStateListener('background'); mockAppStateListener('active');});
+    await tick();
+    mockNativeState.mockResolvedValueOnce({connected:true, queuedBytes:0}).mockResolvedValue({connected:true, queuedBytes:500});
+    await tick(); await tick();
+    expect(mockProbe).toHaveBeenCalledTimes(3);
+    expect(mockClients).toHaveLength(1);
+    mockNativeState.mockResolvedValue({connected:true, queuedBytes:0});
+    await tick(); await tick();
+    await act(async () => {mockAppStateListener('background');});
+    await tick();
+    await act(async () => {mockAppStateListener('active');});
+    expect(mockClients).toHaveLength(1);
+    await act(async () => root.unmount());
+  });
+
   it('replaces a stale foreground socket once and preserves subsequent failure diagnostics', async () => {
     let root!: TestRenderer.ReactTestRenderer;
     await act(async () => { root = TestRenderer.create(<Harness />); });

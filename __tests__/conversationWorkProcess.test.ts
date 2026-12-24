@@ -49,6 +49,20 @@ test('in-progress assistant text stays in the body until a tool call arrives', (
   expect(projectTimeline([{...assistant, payload: {...assistant.payload, answerStage: 'final'}}], hasText, '', false)[0].kind).toBe('message');
 });
 
+test('a running tool keeps the newest clock active after its model segment ends, not a finished turn', () => {
+  const tool = item('step', 'assistant', {answerStage: 'process', startTime: 1000, endTime: 8000,
+    status: 'end', toolCalls: [{...call, status: 'executing'}]});
+  for (const id of ['', 'not-yet-saved']) {
+    const row = projectTimeline([tool], hasText, id, true)[0];
+    expect(row.active).toBe(true);
+    expect(workElapsed(row.entries, Boolean(row.active), 15000)).toBe('14 秒');
+    expect(workElapsed(row.entries, Boolean(row.active), 16000)).toBe('15 秒');
+  }
+  expect(projectTimeline([tool], hasText, '', false)[0].active).toBe(false);
+  expect(projectTimeline([tool, item('next', 'user')], hasText, '', true)[0].active).toBe(false);
+  expect(projectTimeline([{...tool, payload: {...tool.payload, status: 'cancelled'}}], hasText, '', true)[0].active).toBe(false);
+});
+
 test('duration uses only actual execution timing metadata', () => {
   expect(workElapsed([item('a', 'assistant', {timestamp: '2026-12-01 13:00:00', completedTimestamp: '2026-12-01 13:00:10'})], false, 0)).toBe('');
   expect(workElapsed([item('a', 'assistant', {startTime: 1000, endTime: 62000})], false, 0)).toBe('1 分 1 秒');

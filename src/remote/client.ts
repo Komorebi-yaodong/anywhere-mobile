@@ -65,6 +65,7 @@ type PendingRpc = {
   reject: (error: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
   configRead?: boolean;
+  uploadRequest?: boolean;
 };
 
 type ClientOptions = {
@@ -302,6 +303,7 @@ export class RemoteClient {
         reject,
         timer,
         configRead,
+        uploadRequest,
       });
     });
     const submit = this.sendQueue
@@ -340,6 +342,14 @@ export class RemoteClient {
       }
     });
     return {requestId, response};
+  }
+
+  get uploading(): boolean {
+    if (this.imageTasks.size) return true;
+    for (const pending of this.pending.values()) {
+      if (pending.uploadRequest) return true;
+    }
+    return false;
   }
 
   async nativeState(): Promise<GatewayState> {

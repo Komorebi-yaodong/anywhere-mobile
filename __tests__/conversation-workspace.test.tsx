@@ -129,6 +129,42 @@ describe('conversation workspace state boundaries', () => {
   });
 
 
+  it('continues polling both the parent and queued input after connecting in background', async () => {
+    jest.useFakeTimers();
+    let listener!: (state: AppStateStatus) => void;
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((_name, callback) => {
+      listener = callback;
+      return {remove: jest.fn()};
+    });
+    const f = fixture(), base = f.rpc.getMockImplementation()!;
+    let index = 0;
+    (f.tracked as jest.Mock).mockImplementation(() => ({requestId: `resume-${index++}`, response: Promise.resolve({accepted: true})}));
+    f.rpc.mockImplementation((id, method, params) => method === 'conversation.request.get'
+      ? Promise.resolve({requestId: params?.requestId, conversationId: A, terminal: false, eventSequence: 1,
+          event: params?.requestId === 'resume-1' ? 'conversation.queue.pending' : 'assistant.delta'})
+      : base(id, method, params));
+    const reads = () => f.rpc.mock.calls.filter(call => call[1] === 'conversation.request.get').map(call => call[2]?.requestId).sort();
+    let root!: TestRenderer.ReactTestRenderer;
+    try {
+      await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+      await act(async () => {await f.state.sendMessage('parent'); await f.state.sendMessage('queued');});
+      await act(async () => listener('background'));
+      await act(async () => root.update(<f.Harness status="离线" />));
+      await act(async () => root.update(<f.Harness status="在线" />));
+      f.rpc.mockClear();
+      await act(async () => {jest.advanceTimersByTime(5000);});
+      expect(reads()).toEqual([]);
+      await act(async () => listener('active'));
+      expect(reads()).toEqual(['resume-0', 'resume-1']);
+      for (let tick = 0; tick < 2; tick++) {
+        f.rpc.mockClear();
+        await act(async () => {jest.advanceTimersByTime(2500);});
+        expect(reads()).toEqual(['resume-0', 'resume-1']);
+      }
+      expect(f.tracked).toHaveBeenCalledTimes(2);
+    } finally {await act(async () => root?.unmount()); jest.useRealTimers();}
+  });
+
   it('restores a bounded read-only transcript immediately on revisit while the fresh read waits', async () => {
     const f = fixture(); let root!: TestRenderer.ReactTestRenderer;
     await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
@@ -796,6 +832,32 @@ describe('conversation workspace state boundaries', () => {
     await act(async () => { root.unmount(); });
   });
 
+
+  it('publishes live row switches and retries a missing tool row without another token', async () => {
+    jest.useFakeTimers();
+    const f = fixture(), base = f.rpc.getMockImplementation()!;
+    const first = {role: 'assistant', uiMessageId: 'first', order: 1, payload: {content: '', toolCalls: []}};
+    const rows = [first];
+    f.rpc.mockImplementation((id, method, params) => method === 'conversation.messages.list'
+      ? Promise.resolve({...page(A), messages: [...rows]}) : base(id, method, params));
+    let root!: TestRenderer.ReactTestRenderer;
+    try {
+      await act(async () => {root = TestRenderer.create(<f.Harness status="在线" />);});
+      await act(async () => {f.response.resolve({ok: true}); await f.state.sendMessage('run tools');});
+      await act(async () => f.emit('assistant.delta', 5, {uiMessageId:'first', status: 'thinking'}));
+      expect(f.state.activeTurn?.streamingUiMessageId).toBe('first');
+      const tool = {id:'new-tool', name:'inspect', status:'executing'};
+      await act(async () => f.emit('assistant.delta', 6, {uiMessageId:'next', toolCalls:[tool]}));
+      expect(f.state.activeTurn).toMatchObject({streamingUiMessageId:'next', previousStreamingUiMessageId:'first'});
+      await act(async () => {jest.advanceTimersByTime(900);});
+      expect(f.state.messages).toHaveLength(1);
+      expect(f.state.messages[0].payload.toolCalls).toEqual([]);
+      rows.push({...first, order:2, uiMessageId:'next'});
+      await act(async () => {jest.advanceTimersByTime(1700);});
+      expect(f.state.messages[1].payload.toolCalls).toEqual([tool]);
+      expect(f.tracked).toHaveBeenCalledTimes(1);
+    } finally {await act(async () => root?.unmount()); jest.useRealTimers();}
+  });
 
   it('creates and updates a live tool-only assistant turn before any content delta', async () => {
     const f = fixture();

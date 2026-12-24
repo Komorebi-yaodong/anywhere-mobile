@@ -42,6 +42,8 @@ export type DesktopRuntime = PairedDesktop & {
 
 
 const pingEveryMs = 20_000;
+const pingTimeoutMs = 4_000;
+const consecutiveTimeoutLimit = 3;
 let lastKnownDesktops: DesktopRuntime[] = [];
 
 function deviceModel(): string {
@@ -64,7 +66,6 @@ export function useDesktops() {
 
   const endpointHealth = useRef(createEndpointHealth());
   const appState = useRef(AppState.currentState === 'background' || AppState.currentState === 'inactive' ? AppState.currentState : 'active');
-  const resumeEpoch = useRef(0);
 
   const connectGenerations = useRef(new Map<string, number>());
   const connecting = useRef(new Map<string, Promise<void>>());
@@ -351,69 +352,89 @@ export function useDesktops() {
   }, [reconnect]);
 
   useEffect(() => {
+    // A probe belongs to one socket and foreground period. A new connection
+    // must never inherit timeouts (or a late reply) from the old one.
+    let resumeEpoch = 0;
+    const probes = new WeakMap<RemoteClient, {epoch: number; running: boolean; timeouts: number}>();
+    const probe = async (desktop: DesktopRuntime, client: RemoteClient, resumed: boolean) => {
+      const epoch = resumeEpoch;
+      const current = () => appState.current === 'active' && resumeEpoch === epoch &&
+        clients.current.get(desktop.id) === client && !connecting.current.has(desktop.id) &&
+        desktopsRef.current.some(item => item.id === desktop.id && item.status === '在线');
+      if (!current()) return;
+      let check = probes.get(client);
+      if (!check || check.epoch !== epoch) {
+        check = {epoch, running: false, timeouts: 0};
+        probes.set(client, check);
+      }
+      if (check.running) return;
+      check.running = true;
+      try {
+        const native = await client.nativeState();
+        if (!current()) return;
+        if (!native.connected) {
+          await reconnect(desktop.id);
+          return;
+        }
+        if (native.path && native.path !== desktop.path) update(desktop.id, {path: native.path});
+        if (client.uploading || native.queuedBytes > 0) {
+          check.timeouts = 0;
+          return;
+        }
+        await client.request('remote.ping', {}, pingTimeoutMs);
+        check.timeouts = 0;
+        if (resumed && current()) update(desktop.id, {detail: undefined});
+      } catch (cause) {
+        if (!current()) return;
+        if ((cause as {code?: string})?.code === 'remote_request_timeout') {
+          check.timeouts++;
+          if (check.timeouts < consecutiveTimeoutLimit) return;
+          // An attachment can start after the probe was sent.
+          const latest = await client.nativeState();
+          if (!current()) return;
+          if (latest.connected && (client.uploading || latest.queuedBytes > 0)) {
+            check.timeouts = 0;
+            return;
+          }
+        } else if (!resumed) {
+          check.timeouts = 0;
+          return;
+        }
+        await reconnect(desktop.id);
+      } finally {
+        check.running = false;
+      }
+    };
+
+    const checkConnections = (resumed: boolean) => {
+      if (appState.current !== 'active') return;
+      for (const desktop of desktopsRef.current) {
+        if (connecting.current.has(desktop.id)) continue;
+        const client = clients.current.get(desktop.id);
+        if (desktop.status === '在线' && client) {
+          probe(desktop, client, resumed).catch(() => undefined);
+        } else if (resumed) {
+          reconnect(desktop.id).catch(() => undefined);
+        }
+      }
+    };
     const subscription = AppState.addEventListener('change', nextState => {
-      const previousState = appState.current;
-      if (previousState === nextState) return;
+      if (appState.current === nextState) return;
       appState.current = nextState;
-
-
-      const epoch = ++resumeEpoch.current;
+      resumeEpoch++;
       if (nextState !== 'active') {
-        // Do not close a healthy native socket just because JS is backgrounded.
         for (const id of reconnectTimers.current.keys()) clearReconnect(id);
         return;
       }
-      if (previousState === 'active') return;
-      for (const desktop of desktopsRef.current) {
-        clearReconnect(desktop.id);
-        const client = clients.current.get(desktop.id);
-        const generation = connectGenerations.current.get(desktop.id);
-        const current = () => resumeEpoch.current === epoch &&
-          appState.current === 'active' &&
-          desktopsRef.current.some(item => item.id === desktop.id) &&
-          connectGenerations.current.get(desktop.id) === generation;
-        const restore = async () => {
-
-          // The in-flight attempt owns its handshake deadline. Foreground return
-          // must not mistake handshaking for a dead established native socket.
-          if (connecting.current.has(desktop.id)) return;
-          if (desktop.status === '在线' && client) {
-            // A system picker also backgrounds the Activity. Keep a working
-            // socket online during the probe so returning uploads are not blocked.
-            try {
-              const native = await client.nativeState();
-              if (!native.connected) throw new Error('remote_native_socket_closed');
-              // Pending native writes are not a dead socket. Never interrupt an
-              // upload merely because its RPC ping would wait behind the writer.
-              if (native.queuedBytes === 0) await client.request('remote.ping', {}, 4_000);
-              if (current() && clients.current.get(desktop.id) === client) {
-                update(desktop.id, {status: '在线', detail: undefined});
-              }
-              return;
-            } catch (cause) {
-              // Application pings share the ordered RPC queue with media. A
-              // queued ping timeout is not evidence that native WSS is dead.
-              if ((cause as {code?: string})?.code === 'remote_request_timeout' &&
-                  current() && clients.current.get(desktop.id) === client) return;
-              // Other explicit transport failures resume on a fresh session below.
-            }
-          }
-          if (!current()) return;
-          retryCount.current.set(desktop.id, 0);
-          lastFailures.current.delete(desktop.id);
-          clearReconnect(desktop.id);
-          update(desktop.id, {status: '连接中', detail: '正在恢复连接…'});
-          await reconnect(desktop.id).catch(() => undefined);
-        };
-        restore().catch(() => undefined);
-      }
+      checkConnections(true);
     });
+    const timer = setInterval(() => checkConnections(false), pingEveryMs);
     return () => {
-      resumeEpoch.current += 1;
+      resumeEpoch++;
+      clearInterval(timer);
       subscription.remove();
     };
   }, [clearReconnect, reconnect, update]);
-
 
   useEffect(() => {
     let disposed = false;
@@ -462,24 +483,6 @@ export function useDesktops() {
       disposed = true;
     };
   }, [replaceDesktops, request]);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (appState.current !== 'active') return;
-      for (const desktop of desktopsRef.current) {
-        if (desktop.status !== '在线') {
-          continue;
-        }
-        const client = clients.current.get(desktop.id);
-        // Native WebSocket ping owns transport liveness. An application-level
-        // ping can fail transiently while its socket is still valid; never
-        // replace an online E2EE session from this single RPC failure.
-        if (client) refreshPath(desktop, client);
-        client?.request('remote.ping').catch(() => undefined);
-      }
-    }, pingEveryMs);
-    return () => clearInterval(timer);
-  }, [scheduleReconnect, refreshPath]);
 
   useEffect(
     () => () => {

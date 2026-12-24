@@ -1825,7 +1825,12 @@ const ChatPage = React.forwardRef<
     const choiceId = currentChoice?.[0] || '';
     const [dismissedChoice, setDismissedChoice] = useState('');
     const choiceKey = choiceId ? JSON.stringify([desktopId, conversationId, currentChoice?.[1].requestId || '', choiceId]) : '';
-    const reading = useConversationReadingTail(rows, {loading, streamingId: activeTurn?.streamingUiMessageId, preview, localSends, queuedSends, detachedChoices: []},
+    // Keep the clock on this request's previous step until its next UI row
+    // arrives. This is a display hint only, never a target for tools or edits.
+    const streamId = activeTurn && !activeTurn.terminal ? activeTurn.streamingUiMessageId : undefined;
+    const previousId = activeTurn && !activeTurn.terminal ? activeTurn.previousStreamingUiMessageId : undefined;
+    const waitingForRow = previousId && !rows.some(row => row.uiMessageId === streamId);
+    const reading = useConversationReadingTail(rows, {loading, streamingId: waitingForRow ? previousId : streamId, preview, localSends, queuedSends, detachedChoices: []},
       activeTurn?.streamingUiMessageId || (loading ? lastAssistant : ''));
     const {loading: shownLoading, preview: shownPreview, localSends: shownLocalSends,
       queuedSends: shownQueuedSends} = reading.tail;
@@ -2431,7 +2436,7 @@ function WorkProcess({row, steps, children}: {row: TimelineRow; steps: RemoteMes
   }, [row.active]);
   const last = steps[steps.length - 1] || row.reasoningBridge;
   const tools = last?.payload.toolCalls || [];
-  const tool = tools.find(item => ['choosing', 'waiting', 'executing'].includes(item.status)) || tools[tools.length - 1];
+  const tool = tools.find(item => ['choosing', 'waiting', 'executing'].includes(item.status));
   const elapsed = workElapsed(row.entries, Boolean(row.active), now, row.reply);
   const status = last?.payload.status;
   let summary = elapsed ? '工作了' : '工作过程';
@@ -2440,6 +2445,7 @@ function WorkProcess({row, steps, children}: {row: TimelineRow; steps: RemoteMes
     if (tool?.status === 'choosing') summary = '等待你的选择';
     else if (tool?.status === 'waiting') summary = `等待批准 ${tool.name}`;
     else if (tool) summary = `调用 ${tool.name || '工具'}`;
+    else if (tools.length) summary = '正在处理';
     else if (status === 'thinking' || (!text && last?.payload.reasoningContent)) summary = '正在思考';
     else if (status === 'compacting') summary = '正在压缩上下文';
     else summary = text || '正在处理';

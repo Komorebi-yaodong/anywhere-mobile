@@ -750,6 +750,36 @@ test('keeps the real directory bubble followed by user, tool and assistant messa
 });
 
 
+test('work timer crosses a gap between tool rows and stops when the request completes', async () => {
+  jest.useFakeTimers();
+  openConfigSession();
+  const props = workspaceProps();
+  const first = {messageId: 'first', uiMessageId: 'ui-first', role: 'assistant', order: 1,
+    payload: {content: '', status: 'end', answerStage: 'process', startTime: Date.now() - 14000, endTime: Date.now() - 7000,
+      toolCalls: [{id: 'one', name: 'tool_one', status: 'finished'}]}};
+  mockWorkspaceMessages = [first];
+  mockActiveTurn = {conversationId: 'conversation-shell-fixture', requestId: 'live', terminal: false,
+    streamingUiMessageId: 'ui-next', previousStreamingUiMessageId: 'ui-first'};
+  let root!: TestRenderer.ReactTestRenderer;
+  const hasTime = (value: string) => root.root.findAllByType(Text).some(node => node.props.children === value);
+  try {
+    await act(async () => {root = TestRenderer.create(<WorkspaceShell {...props} />);});
+    await enterFixtureChat(root);
+    expect(hasTime('14 秒')).toBe(true);
+    expect(root.root.findAllByType(ConversationLoading)).toHaveLength(0);
+    await act(async () => {jest.advanceTimersByTime(1000);});
+    expect(hasTime('15 秒')).toBe(true);
+    mockWorkspaceMessages = [first, {...first, order: 2, messageId: 'next', uiMessageId: 'ui-next',
+      payload: {...first.payload, endTime: Date.now(), toolCalls: [{id: 'two', name: 'tool_two', status: 'executing'}]}}];
+    await act(async () => root.update(<WorkspaceShell {...props} />));
+    expect(root.root.findAll(node => node.props.accessibilityLabel === '工作过程：调用 tool_two').length).toBeGreaterThan(0);
+    mockActiveTurn = {...mockActiveTurn, terminal: true};
+    await act(async () => root.update(<WorkspaceShell {...props} />));
+    await act(async () => {jest.advanceTimersByTime(2000);});
+    expect(hasTime('15 秒')).toBe(true);
+  } finally {await act(async () => root?.unmount()); jest.useRealTimers();}
+});
+
 test('stream notifications never manufacture original messages or reset expanded tool details', async () => {
   openConfigSession();
   const props = workspaceProps();

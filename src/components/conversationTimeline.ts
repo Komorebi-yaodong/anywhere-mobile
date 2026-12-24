@@ -50,10 +50,14 @@ export function projectTimeline(messages: RemoteMessage[], hasText: (m: RemoteMe
   const flush = (atTail: boolean) => {
     if (!segment.length) return;
     const last = segment[segment.length - 1];
-    const active = atTail && busy && (streamingId
-      ? segment.some(item => item.uiMessageId === streamingId)
-      : /thinking|streaming|waiting-output|tool_call/.test(last.payload.status || '') &&
-        !last.payload.endTime && !last.payload.completedTimestamp);
+    // A model segment can end before its tools do. Only the newest unclosed
+    // work segment may use tool lifecycle as a fallback for a missing stream ID.
+    const active = atTail && busy && !/abort|interrupt|cancel|stop|fail|error/i.test(last.payload.status || '') && (
+      (streamingId && segment.some(item => item.uiMessageId === streamingId)) ||
+      last.payload.toolCalls?.some(tool => ['waiting', 'choosing', 'executing'].includes(tool.status)) ||
+      (!streamingId && /thinking|streaming|waiting-output|tool_call/.test(last.payload.status || '') &&
+        !last.payload.endTime && !last.payload.completedTimestamp)
+    );
     const activeStreamingBody = active && last.role === 'assistant' && !isCompaction(last) && hasText(last) &&
       !last.payload.toolCalls?.length && !/abort|interrupt|cancel|stop|fail|error/i.test(last.payload.status || '') &&
       !['preparing', 'requesting', 'compacting', 'retrying'].includes(last.payload.status || '');

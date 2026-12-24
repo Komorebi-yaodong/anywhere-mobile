@@ -48,6 +48,7 @@ export type ActiveConversationTurn = {
   truncated: boolean;
   segmentId?: string;
   streamingUiMessageId?: string;
+  previousStreamingUiMessageId?: string;
   historyLoaded?: boolean;
   errorCode?: string;
 };
@@ -245,10 +246,12 @@ export function useConversationWorkspace({
     // A snapshot may already be ahead of the event queue; never roll it back.
     const text = plain !== null && stream.text.startsWith(plain) ? stream.text : null;
     const nextReasoning = stream.reasoning.startsWith(reasoning) ? stream.reasoning : reasoning;
-    if ((text === null || text === plain) && nextReasoning === reasoning && !stream.toolCalls && (!stream.startTime || row.payload.startTime)) return row;
+    const status = ['end', 'error', 'cancelled'].includes(row.payload.status) ? row.payload.status : stream.status || row.payload.status;
+    if (status === row.payload.status && (text === null || text === plain) && nextReasoning === reasoning &&
+        !stream.toolCalls && (!stream.startTime || row.payload.startTime)) return row;
     return {...row, payload: {...row.payload, ...(text !== null ? {content: text} : {}), reasoningContent: nextReasoning,
       ...(row.payload.startTime || stream.startTime ? {startTime: row.payload.startTime || stream.startTime} : {}),
-      status: ['end', 'error', 'cancelled'].includes(row.payload.status) ? row.payload.status : stream.status || row.payload.status, toolCalls: stream.toolCalls ? mergeLiveToolCalls(row.payload.toolCalls, stream.toolCalls) : row.payload.toolCalls}};
+      status, toolCalls: stream.toolCalls ? mergeLiveToolCalls(row.payload.toolCalls, stream.toolCalls) : row.payload.toolCalls}};
   }), []);
 
 
@@ -275,7 +278,7 @@ export function useConversationWorkspace({
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {streamedRows.current.clear(); missingStreamRows.current.clear(); streamRevision.current++; lastStreamAt.current = 0; streamTerminalPending.current = false;}, [desktopId, desktopStatus, selectedConversationId]);
+  useEffect(() => {streamedRows.current.clear(); missingStreamRows.current.clear(); streamRevision.current++; lastStreamAt.current = 0; streamTerminalPending.current = false;}, [connectionGeneration, desktopId, desktopStatus, selectedConversationId]);
   const scopeRef = useRef({ desktopId, desktopStatus, connectionGeneration, selectedConversationId, request });
   scopeRef.current = { desktopId, desktopStatus, connectionGeneration, selectedConversationId, request };
   const catalogEpoch = useRef(0);
@@ -306,8 +309,10 @@ export function useConversationWorkspace({
         typeof updater === 'function'
           ? updater(activeTurnRef.current)
           : updater;
+      // Publish segment boundaries immediately, without publishing every token.
+      const changedRow = next?.streamingUiMessageId !== activeTurnRef.current?.streamingUiMessageId;
       activeTurnRef.current = next;
-      if (publish) setActiveTurn(next);
+      if (publish || changedRow) setActiveTurn(next);
     },
     [],
   );
@@ -528,7 +533,16 @@ export function useConversationWorkspace({
       if (running || !active || !appActive.current) return;
       running = true;
       try {
-        if (Date.now() - lastStreamAt.current > 2500 && await business.dirty(selectedConversationId) && active) await loadMessages(selectedConversationId);
+        // A tool-only delta can precede the save of its UI row. If the first
+        // read missed it, there may be no second token to trigger another read.
+        const turn = activeTurnRef.current;
+        const id = turn?.conversationId === selectedConversationId && !turn.terminal ? turn.streamingUiMessageId : undefined;
+        const missingAt = id ? missingStreamRows.current.get(id) : undefined;
+        const retryMissing = missingAt !== undefined && Date.now() - missingAt < 15_000 &&
+          !messagesRef.current.some(row => row.uiMessageId === id);
+        if (retryMissing || (Date.now() - lastStreamAt.current > 2500 && await business.dirty(selectedConversationId))) {
+          if (active && appActive.current) await loadMessages(selectedConversationId);
+        }
       } catch (cause) {if (active) {
         if (errorCode(cause) === 'remote_conversation_not_found') {forgetMissingConversation(selectedConversationId); setError('会话已不存在'); return;}
         business.invalidate(selectedConversationId);
@@ -847,9 +861,12 @@ export function useConversationWorkspace({
 
   const applyRequestState = useCallback(
     (state: ConversationRequestState) => {
+      let missedProgress = false;
       commitTurn(current => {
         if (!current || current.requestId !== state.requestId || current.terminal) return current;
         if (state.eventSequence < current.eventSequence) return current;
+        missedProgress = state.eventSequence > current.eventSequence;
+        const changedSegment = Boolean(state.segmentId && state.segmentId !== current.segmentId);
         return {
           ...current,
           conversationId: state.conversationId,
@@ -857,6 +874,9 @@ export function useConversationWorkspace({
           reasoning: state.reasoning,
           toolCalls: state.toolCalls,
           segmentId: state.segmentId || current.segmentId,
+          streamingUiMessageId: changedSegment ? undefined : current.streamingUiMessageId,
+          previousStreamingUiMessageId: changedSegment && current.streamingUiMessageId
+            ? current.streamingUiMessageId : current.previousStreamingUiMessageId,
           event: state.event,
           eventSequence: Math.max(current.eventSequence, state.eventSequence),
           terminal: state.terminal,
@@ -874,20 +894,34 @@ export function useConversationWorkspace({
           loadMessages(state.conversationId).catch(() => undefined);
         }
         refreshCatalog().catch(() => undefined);
+        refreshOpenedSessions().catch(() => undefined);
+      } else if (missedProgress && scopeRef.current.selectedConversationId === state.conversationId) {
+        // Progress receipts carry no UI identity. Catch up from the Desktop page,
+        // not by attaching their tools to the previous assistant bubble.
+        messageRefresh.request(state.conversationId, false).catch(() => undefined);
       }
     },
-    [commitTurn, loadMessages, refreshCatalog],
+    [commitTurn, loadMessages, messageRefresh, refreshCatalog, refreshOpenedSessions],
   );
 
-  const recoveryInFlight = useRef(false);
+  // A background->foreground transition can reuse the same connection. Retire
+  // old reads in either case so they cannot block or overwrite a fresh check.
+  const recoveryInFlight = useRef<symbol | null>(null);
+  const queueInFlight = useRef<symbol | null>(null);
+  const recoveryIsCurrent = useCallback(() => mounted.current && appActive.current &&
+    scopeRef.current.desktopStatus === '在线' && scopeRef.current.desktopId === desktopId &&
+    scopeRef.current.request === request && scopeRef.current.connectionGeneration === connectionGeneration,
+  [connectionGeneration, desktopId, request]);
   const recoverActiveTurn = useCallback(async () => {
     const active = activeTurnRef.current;
     if (!appActive.current || !active || active.terminal || desktopStatus !== '在线' || recoveryInFlight.current || awaitingSendReceipts.current.has(active.requestId)) return;
-    recoveryInFlight.current = true;
-    const isCurrent = () => scopeRef.current.desktopId === desktopId &&
+    const token = Symbol();
+    recoveryInFlight.current = token;
+    const isCurrent = () => recoveryInFlight.current === token && recoveryIsCurrent() &&
       activeTurnRef.current?.requestId === active.requestId && !activeTurnRef.current.terminal;
     try {
       const operation = await business.operation(active.requestId);
+      if (!isCurrent()) return;
       const state = operation ? operation.progress as ConversationRequestState : await api.getRequest(active.requestId);
       if (isCurrent()) applyRequestState(state);
     } catch (cause) {
@@ -907,8 +941,10 @@ export function useConversationWorkspace({
         const message = historyError(cause);
         if (message) setError(`无法恢复生成状态：${message}`);
       }
-    } finally { recoveryInFlight.current = false; }
-  }, [api, business, applyRequestState, commitTurn, desktopId, desktopStatus, loadMessages, refreshOpenedSessions]);
+    } finally {
+      if (recoveryInFlight.current === token) recoveryInFlight.current = null;
+    }
+  }, [api, business, applyRequestState, commitTurn, desktopStatus, loadMessages, recoveryIsCurrent, refreshOpenedSessions]);
 
   useEffect(() => {
     if (desktopStatus !== '在线' || !selectedConversationId) return;
@@ -955,51 +991,54 @@ export function useConversationWorkspace({
   }, [api, desktopStatus, selectedConversationId, commitQueue, commitTurn]);
 
   const recoverQueue = useCallback(async () => {
-    if (desktopStatus !== '在线' || !appActive.current) return;
-    for (const queued of [...queuedSendsRef.current]) {
-      try {
-        const state = await api.getRequest(queued.requestId);
-        if (scopeRef.current.desktopId !== desktopId) return;
-        if (state.terminal) {
-          if (awaitingSendReceipts.current.has(queued.requestId)) settledSendReceipts.current.add(queued.requestId);
-          commitQueue(current =>
-            current.filter(item => item.requestId !== queued.requestId),
-          );
-          if (scopeRef.current.selectedConversationId === queued.conversationId)
-            loadMessages(queued.conversationId);
-        } else if (
-          state.event !== 'conversation.queue.pending' &&
-          state.event !== 'conversation.command.pending' &&
-          state.event !== 'conversation.command.accepted'
-        ) {
-          commitQueue(current =>
-            current.filter(item => item.requestId !== queued.requestId),
-          );
-          commitTurn({
-            requestId: queued.requestId,
-            conversationId: queued.conversationId,
-            submittedText: queued.text,
-            text: state.text,
-            reasoning: state.reasoning,
-            toolCalls: state.toolCalls,
-            segmentId: state.segmentId || undefined,
-            event: state.event,
-            eventSequence: state.eventSequence,
-            terminal: false,
-            truncated: state.truncated,
-          });
+    if (!recoveryIsCurrent() || queueInFlight.current || !queuedSendsRef.current.length) return;
+    const token = Symbol();
+    queueInFlight.current = token;
+    const isCurrent = () => queueInFlight.current === token && recoveryIsCurrent();
+    try {
+      for (const queued of [...queuedSendsRef.current]) {
+        try {
+          const state = await api.getRequest(queued.requestId);
+          if (!isCurrent()) return;
+          if (!queuedSendsRef.current.some(item => item.requestId === queued.requestId)) continue;
+          if (state.terminal) {
+            if (awaitingSendReceipts.current.has(queued.requestId)) settledSendReceipts.current.add(queued.requestId);
+            commitQueue(current =>
+              current.filter(item => item.requestId !== queued.requestId),
+            );
+            if (scopeRef.current.selectedConversationId === queued.conversationId)
+              loadMessages(queued.conversationId);
+          } else if (
+            state.event !== 'conversation.queue.pending' &&
+            state.event !== 'conversation.command.pending' &&
+            state.event !== 'conversation.command.accepted'
+          ) {
+            commitQueue(current =>
+              current.filter(item => item.requestId !== queued.requestId),
+            );
+            commitTurn({
+              requestId: queued.requestId,
+              conversationId: queued.conversationId,
+              submittedText: queued.text,
+              text: state.text,
+              reasoning: state.reasoning,
+              toolCalls: state.toolCalls,
+              segmentId: state.segmentId || undefined,
+              event: state.event,
+              eventSequence: state.eventSequence,
+              terminal: false,
+              truncated: state.truncated,
+            });
+          }
+        } catch (cause) {
+          if (!isCurrent()) return;
+          if (historyError(cause)) setError('待发请求状态暂不可用，请稍后核对。');
         }
-      } catch (cause) {
-        if (historyError(cause)) setError('待发请求状态暂不可用，请稍后核对。');
       }
+    } finally {
+      if (queueInFlight.current === token) queueInFlight.current = null;
     }
-  }, [api, desktopId, desktopStatus, commitQueue, commitTurn, loadMessages]);
-  useEffect(() => {
-    if (desktopStatus !== '在线' || !appActive.current) return;
-    recoverQueue();
-    const timer = setInterval(recoverQueue, 2500);
-    return () => clearInterval(timer);
-  }, [desktopStatus, recoverQueue]);
+  }, [api, commitQueue, commitTurn, loadMessages, recoveryIsCurrent]);
 
   const handleStreamEvent = useCallback(
     (event: ConversationStreamEvent) => {
@@ -1100,6 +1139,9 @@ export function useConversationWorkspace({
           ? stringValue(payload.segmentId) || current.segmentId
           : current.segmentId;
         const segmentChanged = Boolean(nextSegmentId && nextSegmentId !== current.segmentId);
+        const streamingUiMessageId = event.event === 'assistant.delta'
+          ? stringValue(payload.uiMessageId) || (segmentChanged ? undefined : current.streamingUiMessageId)
+          : current.streamingUiMessageId;
         becameTerminal = terminal;
         return {
           ...current,
@@ -1112,9 +1154,9 @@ export function useConversationWorkspace({
             ? (segmentChanged ? '' : current.reasoning) + stringValue(payload.reasoningDelta)
             : current.reasoning,
           segmentId: nextSegmentId,
-          streamingUiMessageId: event.event === 'assistant.delta'
-            ? stringValue(payload.uiMessageId) || (segmentChanged ? undefined : current.streamingUiMessageId)
-            : current.streamingUiMessageId,
+          streamingUiMessageId,
+          previousStreamingUiMessageId: current.streamingUiMessageId && current.streamingUiMessageId !== streamingUiMessageId
+            ? current.streamingUiMessageId : current.previousStreamingUiMessageId,
           historyLoaded: terminal ? current.historyLoaded : false,
           submittedUiMessageId: event.event === 'assistant.started' ? stringValue(payload.userUiMessageId) || current.submittedUiMessageId : current.submittedUiMessageId,
           toolCalls: event.event === 'assistant.delta' && Array.isArray(payload.toolCalls)
@@ -1273,17 +1315,33 @@ export function useConversationWorkspace({
   }, [desktopStatus, loadMessages, selectedConversationId]);
 
   useEffect(() => {
-    if (desktopStatus !== '在线' || !appActive.current) return;
-    recoverActiveTurn().catch(() => undefined);
-    const timer = setInterval(() => { recoverActiveTurn().catch(() => undefined); }, 2500);
-    return () => clearInterval(timer);
-  }, [desktopStatus, recoverActiveTurn]);
+    if (desktopStatus !== '在线') return;
+    // The connection may come online while backgrounded. Gate the work, not
+    // timer registration: changing appActive.current never reruns this effect.
+    const poll = () => {
+      if (!appActive.current) return;
+      recoverActiveTurn().catch(() => undefined);
+      recoverQueue().catch(() => undefined);
+    };
+    poll();
+    const timer = setInterval(poll, 2500);
+    return () => {
+      clearInterval(timer);
+      recoveryInFlight.current = null;
+      queueInFlight.current = null;
+    };
+  }, [desktopStatus, recoverActiveTurn, recoverQueue]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       const wasActive = appActive.current;
       appActive.current = state === 'active';
-      if (!wasActive && appActive.current && scopeRef.current.desktopStatus === '在线') {
+      if (!appActive.current) {
+        recoveryInFlight.current = null;
+        queueInFlight.current = null;
+        return;
+      }
+      if (!wasActive && scopeRef.current.desktopStatus === '在线') {
         const id = scopeRef.current.selectedConversationId;
 
         refreshCatalog().catch(() => undefined);

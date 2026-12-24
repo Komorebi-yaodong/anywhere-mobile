@@ -11,10 +11,6 @@ const ios = fs.readFileSync(
   path.join(root, 'ios', 'AnywhereMobile', 'PinnedGateway.swift'),
   'utf8',
 );
-const desktops = fs.readFileSync(
-  path.join(root, 'src', 'hooks', 'useDesktops.ts'),
-  'utf8',
-);
 
 describe('Remote connection liveness boundaries', () => {
   it('aligns bounded native transports and private recording reads with negotiated 8 MiB uploads', () => {
@@ -55,15 +51,5 @@ describe('Remote connection liveness boundaries', () => {
     expect(ios).toContain('closeCode: closeCode.rawValue');
     expect(ios).toContain('Self.safeCloseReasons.contains(closeReason) ? closeReason : "other"');
     expect(ios).toContain('socket.closeCode != .invalid');
-  });
-
-
-  it('does not replace an online socket from a single application ping failure', () => {
-    const heartbeat = desktops.slice(
-      desktops.indexOf('const timer = setInterval'),
-      desktops.indexOf('return () => clearInterval(timer);'),
-    );
-    expect(heartbeat).toContain("client?.request('remote.ping').catch(() => undefined)");
-    expect(heartbeat).not.toContain('scheduleReconnect(desktop)');
   });
 });
