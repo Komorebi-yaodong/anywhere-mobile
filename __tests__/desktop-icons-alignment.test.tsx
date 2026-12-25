@@ -1,7 +1,7 @@
 import React from 'react';
-import TestRenderer, {act} from 'react-test-renderer';
-import {AppIcon} from '../src/components/AppIcon';
-import {DesktopBrandMark} from '../src/components/DesktopBrandMark';
+import TestRenderer, { act } from 'react-test-renderer';
+import { AppIcon } from '../src/components/AppIcon';
+import { DesktopBrandMark } from '../src/components/DesktopBrandMark';
 import {
   BrandIcon,
   LightbulbIcon,
@@ -10,10 +10,10 @@ import {
   SkillIcon,
   VoiceIcon,
 } from '../src/components/DesktopIcons';
-import {ModelLogo} from '../src/components/ModelLogo';
-import {resolveModelLogo} from '../src/services/modelLogo';
+import { ModelLogo } from '../src/components/ModelLogo';
+import { resolveModelLogo } from '../src/services/modelLogo';
 
-jest.mock('../src/services/modelLogo', () => ({resolveModelLogo: jest.fn()}));
+jest.mock('../src/services/modelLogo', () => ({ resolveModelLogo: jest.fn() }));
 const resolve = resolveModelLogo as jest.Mock;
 
 beforeEach(() => {
@@ -44,6 +44,8 @@ it('uses the software brand mark as the model logo fallback', async () => {
   await act(async () => {
     root = TestRenderer.create(<ModelLogo model="provider|model" />);
   });
-  expect(root.root.findByType(DesktopBrandMark).props).toMatchObject({size: 21});
+  expect(root.root.findByType(DesktopBrandMark).props).toMatchObject({
+    size: 21,
+  });
   await act(async () => root.unmount());
 });

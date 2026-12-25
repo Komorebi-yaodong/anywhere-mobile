@@ -1,17 +1,30 @@
 import React from 'react';
-import Svg, {Path} from 'react-native-svg';
-import {DesktopBrandMark} from './DesktopBrandMark';
-import {useTheme} from './theme';
+import Svg, { Path } from 'react-native-svg';
+import { DesktopBrandMark } from './DesktopBrandMark';
+import { useTheme } from './theme';
 
-export type DesktopIconProps = {size?: number; color?: string; strokeWidth?: number};
+export type DesktopIconProps = {
+  size?: number;
+  color?: string;
+  strokeWidth?: number;
+};
 
-export function BrandIcon({size = 21, color = '#C96849'}: DesktopIconProps) {
+export function BrandIcon({ size = 21, color = '#C96849' }: DesktopIconProps) {
   const theme = useTheme();
-  return <DesktopBrandMark size={size} bodyColor={color} faceColor={theme.colors.background} />;
+  return (
+    <DesktopBrandMark
+      size={size}
+      bodyColor={color}
+      faceColor={theme.colors.background}
+    />
+  );
 }
 
 /** Desktop composer reasoning icon (Material lightbulb). */
-export function LightbulbIcon({size = 21, color = '#C96849'}: DesktopIconProps) {
+export function LightbulbIcon({
+  size = 21,
+  color = '#C96849',
+}: DesktopIconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24">
       <Path
@@ -23,7 +36,7 @@ export function LightbulbIcon({size = 21, color = '#C96849'}: DesktopIconProps) 
 }
 
 /** Desktop composer voice-reply icon (speech bubble with audio bars). */
-export function VoiceIcon({size = 21, color = '#C96849'}: DesktopIconProps) {
+export function VoiceIcon({ size = 21, color = '#C96849' }: DesktopIconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 1024 1024">
       <Path
@@ -35,7 +48,11 @@ export function VoiceIcon({size = 21, color = '#C96849'}: DesktopIconProps) {
 }
 
 /** Desktop providers tab cloud icon. */
-export function ProviderIcon({size = 21, color = '#C96849', strokeWidth = 2}: DesktopIconProps) {
+export function ProviderIcon({
+  size = 21,
+  color = '#C96849',
+}: DesktopIconProps) {
+  const strokeWidth = 2;
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
@@ -51,7 +68,8 @@ export function ProviderIcon({size = 21, color = '#C96849', strokeWidth = 2}: De
 }
 
 /** Desktop MCP tab icon. */
-export function McpIcon({size = 21, color = '#C96849', strokeWidth = 12}: DesktopIconProps) {
+export function McpIcon({ size = 21, color = '#C96849' }: DesktopIconProps) {
+  const strokeWidth = 12;
   return (
     <Svg width={size} height={size} viewBox="0 0 180 180" fill="none">
       <Path
@@ -80,7 +98,7 @@ export function McpIcon({size = 21, color = '#C96849', strokeWidth = 12}: Deskto
 }
 
 /** Desktop skills tab Collection icon. */
-export function SkillIcon({size = 21, color = '#C96849'}: DesktopIconProps) {
+export function SkillIcon({ size = 21, color = '#C96849' }: DesktopIconProps) {
   return (
     <Svg width={size} height={size} viewBox="0 0 1024 1024">
       <Path

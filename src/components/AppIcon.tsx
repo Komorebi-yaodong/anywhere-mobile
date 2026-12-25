@@ -33,6 +33,7 @@ import {
   Square,
   Check,
   Sun,
+  SunMoon,
   Moon,
   Monitor,
   Smartphone,
@@ -46,12 +47,12 @@ import {
   VoiceIcon,
   type DesktopIconProps,
 } from './DesktopIcons';
-import {useTheme} from './theme';
+import { useTheme } from './theme';
 
 const icons: Record<string, React.ComponentType<DesktopIconProps>> = {
   sun: Sun,
   moon: Moon,
-  system: Monitor,
+  system: SunMoon,
   desktopControl: Monitor,
   mobileControl: Smartphone,
   '⌂': Home,
