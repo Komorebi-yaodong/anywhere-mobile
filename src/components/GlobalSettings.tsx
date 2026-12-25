@@ -28,6 +28,7 @@ import type {
 import {SafeAreaView} from 'react-native-safe-area-context';
 
 import {AppIcon} from './AppIcon';
+import {DesktopBrandMark} from './DesktopBrandMark';
 import {ProviderSettings} from './ProviderSettings';
 import {ManagementSettings} from './ManagementSettings';
 import {TaskSettings} from './TaskSettings';
@@ -636,7 +637,7 @@ function AgentAvatar({agent, source = ''}: {agent: WorkspaceAgent; source?: stri
     <Image source={{uri: resolved}} style={s.agentAvatar} />
   ) : (
     <View style={s.agentAvatarFallback}>
-      <Text style={s.agentAvatarText}>{agent.name.trim().slice(0, 1).toUpperCase() || 'A'}</Text>
+      <DesktopBrandMark size={24} bodyColor={C.primary} faceColor={C.surface} />
     </View>
   );
 }

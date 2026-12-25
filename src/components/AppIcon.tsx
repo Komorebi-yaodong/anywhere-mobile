@@ -18,8 +18,6 @@ import {
   MessageSquarePlus,
   Camera,
   File,
-  AudioLines,
-  Brain,
   ChevronRight,
   ChevronDown,
   ChevronUp,
@@ -29,9 +27,6 @@ import {
   Trash2,
   X,
   Bot,
-  Server,
-  Plug,
-  Puzzle,
   Clock,
   Info,
   Send,
@@ -42,10 +37,23 @@ import {
   Monitor,
   Smartphone,
 } from 'lucide-react-native';
+import {
+  BrandIcon,
+  LightbulbIcon,
+  McpIcon,
+  ProviderIcon,
+  SkillIcon,
+  VoiceIcon,
+  type DesktopIconProps,
+} from './DesktopIcons';
 import {useTheme} from './theme';
-const icons: Record<string, typeof Home> = {
 
-  sun: Sun, moon: Moon, system: Monitor, desktopControl: Monitor, mobileControl: Smartphone,
+const icons: Record<string, React.ComponentType<DesktopIconProps>> = {
+  sun: Sun,
+  moon: Moon,
+  system: Monitor,
+  desktopControl: Monitor,
+  mobileControl: Smartphone,
   '⌂': Home,
   '☰': Menu,
   '↻': RefreshCw,
@@ -64,9 +72,9 @@ const icons: Record<string, typeof Home> = {
   chat: MessageSquarePlus,
   '◉': Camera,
   '▤': File,
-  语音: AudioLines,
-  思维: Brain,
-  模型: Bot,
+  语音: VoiceIcon,
+  思维: LightbulbIcon,
+  模型: BrandIcon,
   '›': ChevronRight,
   '⌄': ChevronDown,
   '↑': ChevronUp,
@@ -76,11 +84,11 @@ const icons: Record<string, typeof Home> = {
   search: Search,
   delete: Trash2,
   '×': X,
-  assistants: Bot,
-  agents: Bot,
-  providers: Server,
-  mcp: Plug,
-  skills: Puzzle,
+  assistants: BrandIcon,
+  agents: BrandIcon,
+  providers: ProviderIcon,
+  mcp: McpIcon,
+  skills: SkillIcon,
   tasks: Clock,
   general: Settings,
   about: Info,
@@ -88,6 +96,7 @@ const icons: Record<string, typeof Home> = {
   stop: Square,
   '✓': Check,
 };
+
 export function AppIcon({
   name,
   size = 21,

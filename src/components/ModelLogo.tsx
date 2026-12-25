@@ -2,7 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {Image, StyleSheet, View} from 'react-native';
 import {SvgXml} from 'react-native-svg';
 import {resolveModelLogo, type ModelLogo as Logo} from '../services/modelLogo';
-import {AppIcon} from './AppIcon';
+import {DesktopBrandMark} from './DesktopBrandMark';
 
 import {useTheme} from './theme';
 
@@ -19,7 +19,13 @@ export function ModelLogo({model, enabled = true}: {model: string; enabled?: boo
     return () => {current = false; controller.abort();};
   }, [enabled, model]);
   const logo = enabled && loaded?.model === model ? loaded.logo : null;
-  const fallback = <AppIcon name="模型" size={21} />;
+  const fallback = (
+    <DesktopBrandMark
+      size={21}
+      bodyColor={theme.colors.text}
+      faceColor={theme.colors.background}
+    />
+  );
   return <View testID="model-logo-slot" pointerEvents="none" accessible={false} style={styles.slot}>
     {logo && failed !== logo.uri ? logo.xml
       ? <SvgXml xml={logo.xml} width={21} height={21} color={theme.colors.text} preserveAspectRatio="xMidYMid meet" fallback={fallback} onError={() => undefined} />
